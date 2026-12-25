@@ -75,6 +75,7 @@ struct Router {
 
   enum { TCP = 6, UDP = 17, ICMP = 1, N = 96, FIRST = 20000, PORTS = 9600 };
   struct Map { uint8_t proto; bool viaGw; uint16_t aport, eport; uint8_t peer[4]; uint16_t pport; uint32_t used, isn; bool begun; } map[N] = {};
+  void (*toSelf)(uint8_t *packet, int heading, int len) = nullptr;      // calls to our own web page
   uint32_t turn = 0;                          // start it at random: after a power cut the old ports must not come back
 
   Router(Send net, Send ami, uint32_t (*clock)()) : toNet(net), toAmiga(ami), now(clock) {}
@@ -170,6 +171,7 @@ struct Router {
     }
     if (p[8] <= 1) { timeExceeded(p, hl); return; }
     if (proto == TCP ? total < hl + 20 : proto == ICMP ? t[0] != 8 : proto != UDP) return;
+    if (toSelf && same(p + 16, gw) && proto == TCP && get(t + 2) == 80) { toSelf(p, hl, total); return; }
     if (!me[0]) return;                                                 // no Wi-Fi yet
     uint8_t *c = l4check(t, proto), *pseudo = proto == ICMP ? nullptr : c, *port = proto == ICMP ? t + 4 : t;
     uint16_t pport = proto == ICMP ? 0 : get(t + 2);

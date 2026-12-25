@@ -30,6 +30,10 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
   terminal program sends `AT`. The Pico is then a small router (`router.h`: SLIP and NAT). The Amiga is 10.77.0.2, the
   Pico is 10.77.0.1 and also answers for the name server. The AmiTCP drawer is made in amiga-apps, folder `internet`.
   Tests: `test/router-test.cpp` (no network) and `python3 check_internet.py /dev/ttyACM0` (the real Pico).
+- **Settings page:** in internet mode the Amiga finds `http://10.77.0.1`: status, black box (how long it has run, why it last started),
+  network drive details for the Drive program, Wi-Fi and speed. It lives on the SLIP side only (`pico/pico-modem/web.h`), so nothing on the Wi-Fi can
+  open it. The drive's password is kept as an NT hash and never shown, but a hash is enough to log in to a share: use a separate user on the server that
+  can only open one folder. Tests: `test/web-test.cpp` and `check_internet.py` (`BADWIFI=1` also tries a network that is not there).
 - Load a new version without touching the button: `pico/load.sh FILE.uf2`.
 - Light: short blink every 2 seconds = ready, on = in a call, off = no Wi-Fi.
 - Test: `python3 check_modem.py /dev/ttyACM0`. On THEA1200's stick: `stick/install.sh`, then choose

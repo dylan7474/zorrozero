@@ -49,7 +49,7 @@ def name(host):
                     typ, _, _, n = struct.unpack("!HHIH", d[2:12])
                     if typ == 1: return d[12:16]
                     d = d[12 + n:]
-def fetch(dst, host, path, wnd=8192, mss=966, limit=40):    # a very small TCP: in order only
+def fetch(dst, host, path, wnd=8192, mss=966, limit=40, post=None, extra=""):    # a very small TCP: in order only
     port = random.randrange(2000, 60000); seq = random.randrange(1 << 31); body = b""
     def tcp(flags, ack, data=b"", opt=b""):
         ip(6, dst, struct.pack("!HHIIBBHHH", port, 80, seq & 0xffffffff, ack, (20 + len(opt)) << 2, flags, wnd, 0, 0) + opt + data)
@@ -63,7 +63,7 @@ def fetch(dst, host, path, wnd=8192, mss=966, limit=40):    # a very small TCP: 
         s, _, off, fl = struct.unpack("!IIBB", r[2][4:14]); d = r[2][(off >> 4) * 4:]
         if fl & 4: return None
         if fl & 2 and ack is None:
-            ack = s + 1 & 0xffffffff; seq += 1; q = f"GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n".encode(); tcp(24, ack, q); seq += len(q); continue
+            ack = s + 1 & 0xffffffff; seq += 1; q = (f"{'GET' if post is None else 'POST'} {path} HTTP/1.0\r\nHost: {host}\r\n{extra}" + (f"Content-Length: {len(post)}\r\n" if post is not None else "") + "\r\n" + (post or "")).encode(); tcp(24, ack, q); seq += len(q); continue
         if s == ack:
             body += d; ack = ack + len(d) & 0xffffffff
             if fl & 1: ack += 1; tcp(17, ack); return body
@@ -77,6 +77,25 @@ r = ping(bytes([1, 1, 1, 1]), 2); ok(r and r[0] == 11, "traceroute hop 2 is the 
 h = "aminet.net"; d = name(h); ok(d, "looks up a name", d and h + " = " + ".".join(map(str, d)))
 if d:
     path = "/comm/net/AmiTCP-bin-30b2.readme"; r = fetch(d, h, path); ok(r and b"200" in r[:20], "fetches a small file from Aminet", r and f"{len(r)} bytes")
+page = lambda path, **k: (fetch(GW, "10.77.0.1", path, **k) or b"").decode("latin-1")
+p = page("/"); ok("Pico settings" in p and p.rstrip().endswith("</html>"), "the settings page", f"{len(p)} bytes")
+tok = (re.search(r"name=token value=(\d+)", p) or ["", "0"])[1]; X = "X-Drive: 1\r\n"
+ok(" 404 " in page("/nothing")[:20] and " 403 " in page("/drive")[:20], "refuses an unknown page, and the drive's details to a browser")
+if " 404 " in page("/drive", extra=X)[:20]:         # nothing saved yet, so it can be tried without losing anything
+    f = f"token={tok}&server=192.0.2.1&share=A%2Fb&volume=Test&user=me&pass=password&write=yes"
+    ok("too old" in page("/share", post=f.replace("token=" + tok, "token=1")) and " 404 " in page("/drive", extra=X)[:20], "a form without the right number changes nothing")
+    ok("Not saved" in page("/share", post=f.replace("user=me", "user=m%20e")), "a name with a space is refused")
+    ok("Saved." in page("/share", post=f), "saves a drive"); d = page("/drive", extra=X).split("\r\n\r\n")[-1]
+    ok(d == "192.0.2.1/A/b\nTest\nme\n8846F7EAEE8FB117AD06BDD830B7586C\nwrite\n", "gives it to the Drive program")
+    ok("8846F7" not in page("/"), "the page does not show the password or its hash")
+    ok("Saved." in page("/share", post=f.replace("pass=password", "pass=").replace("&write=yes", "")) and page("/drive", extra=X).endswith("586C\nread\n"), "an empty password keeps the old one")
+    ok("Not saved" in page("/share", post=f.replace("pass=password", "pass=").replace("user=me", "user=you")), "but not for another user")
+    page("/forget", post="token=" + tok); ok(" 404 " in page("/drive", extra=X)[:20], "forgets it")
+else: print("      (a drive is saved on it: the tests that change it are left out)")
+if os.environ.get("BADWIFI"):           # about a minute: a network that is not there, and back
+    ok("Trying" in page("/wifi", post=f"token={tok}&ssid=no-such-network&pass=12345678"), "tries another Wi-Fi network"); end = time.monotonic() + 75
+    while time.monotonic() < end and "old network is back" not in (p := page("/", limit=8)): time.sleep(2)
+    ok("old network is back" in p and "connected to" in p, "goes back to the old one when it does not work"); r = ping(bytes([1, 1, 1, 1])); ok(r and r[0] == 0, "and is on the internet again")
 u = os.environ.get("BIG")               # http://address/file on a server in the house
 if u:
     m = re.match(r"http://([\d.]+)(/.*)", u); want = urllib.request.urlopen(u).read(); t = time.monotonic()

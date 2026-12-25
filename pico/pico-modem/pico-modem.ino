@@ -12,6 +12,8 @@
      ATI  about, how long it has run, why it last started
      ATE0 / ATE1  echo off / on        ATZ  reset
 
+   In internet mode the Amiga finds a settings page at http://10.77.0.1: see web.h.
+
    Core: earlephilhower/arduino-pico, board rpipicow, with a small file system for the Wi-Fi details. */
 #include <WiFi.h>
 #include <LittleFS.h>
@@ -21,6 +23,8 @@
 #include <lwip_wrap.h>
 #include <hardware/watchdog.h>
 #include "router.h"
+#include "web.h"
+struct Share { String server, share, volume, user, hash; bool write = true; };
 
 const uint32_t GUARD = 1000;            // silence needed around +++
 enum { IAC = 255, DONT = 254, DO = 253, WONT = 252, WILL = 251, SB = 250, SE = 240 };
@@ -64,13 +68,15 @@ void loadWifi() {
   ssid = f.readStringUntil('\n'); pass = f.readStringUntil('\n');
   f.close();
 }
+extern bool slip;
+void slipLoop();
 bool joinWifi(uint32_t wait) {
   if (!ssid.length()) return false;
   WiFi.disconnect();
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("zorrozero-pico");
-  WiFi.begin(ssid.c_str(), pass.length() ? pass.c_str() : nullptr);
-  for (uint32_t t = millis(); millis() - t < wait && WiFi.status() != WL_CONNECTED;) delay(50);
+  WiFi.beginNoBlock(ssid.c_str(), pass.length() ? pass.c_str() : nullptr);
+  for (uint32_t t = millis(); millis() - t < wait && WiFi.status() != WL_CONNECTED;) { if (slip) slipLoop(); else delay(50); }    // the settings page keeps working
   WiFi.noLowPowerMode();                // answers come at once instead of up to 0.1 s later
   return WiFi.status() == WL_CONNECTED;
 }
@@ -132,6 +138,10 @@ void packetToNet(uint8_t *d, int n) {
 void packetToAmiga(uint8_t *d, int n) { slipOut.add(d, n); }
 uint32_t clockMs() { return millis(); }
 Router router(packetToNet, packetToAmiga, clockMs);
+std::string page(const std::string &method, const std::string &path, const std::string &head, const std::string &body);
+uint32_t randomNumber() { return rp2040.hwrand32(); }
+Web web(packetToAmiga, page, clockMs, randomNumber);
+void packetToWeb(uint8_t *d, int heading, int n) { web.packet(d, heading, n); }
 
 /* Every packet from the Wi-Fi comes past here first. The Amiga's go into the queue. */
 err_t wifiHook(struct pbuf *p, struct netif *nif) {
@@ -157,7 +167,7 @@ void slipSetup() {                      // again every second: the Wi-Fi may hav
 }
 
 void slipStart() {
-  router.turn = rp2040.hwrand32();
+  router.turn = rp2040.hwrand32(); router.toSelf = packetToWeb;
   { LWIPMutex m; slipOut.clear(); slip = true; }
   slipIn.len = 0; slipIn.esc = slipIn.bad = false;
   slipSetup();
@@ -166,6 +176,7 @@ void slipStart() {
 void slipLoop() {
   static uint32_t check = 0;
   if (millis() - check > 1000) { check = millis(); slipSetup(); }
+  { LWIPMutex m; web.tick(); }
   for (int i = 0; i < 512 && Serial.available(); i++) {
     int c = Serial.read();
     if (c < 0) break;
@@ -308,6 +319,101 @@ void command(String s) {
   say("OK");                            // unknown settings are accepted: terminals send long start strings
 }
 
+/* ---- the settings page: http://10.77.0.1 on the Amiga ---- */
+String newSsid, newPass, wifiNews;        // tried from loop(), after the page has gone out
+bool newWifi = false;
+uint32_t newWifiAt = 0;
+bool loadShare(Share &s) {
+  File f = LittleFS.open("/share", "r");
+  if (!f) return false;
+  s.server = f.readStringUntil('\n'); s.share = f.readStringUntil('\n'); s.volume = f.readStringUntil('\n');
+  s.user = f.readStringUntil('\n'); s.hash = f.readStringUntil('\n'); s.write = f.readStringUntil('\n') == "write";
+  f.close();
+  return s.hash.length() == 32;
+}
+/* Only after the new file is complete does it take the old one's place */
+bool saveFile(const char *name, const String &text) {
+  File f = LittleFS.open("/new", "w");
+  bool ok = f && f.print(text) == text.length();
+  f.close();
+  return ok && LittleFS.rename("/new", name);
+}
+std::string webText(const String &s) { return html(std::string(s.c_str(), s.length())); }
+std::string box(const char *label, const char *name, const String &value, bool secret = false) {
+  return std::string("<tr><td>") + label + "<td><input type=" + (secret ? "password" : "text") + " name=" + name + " size=32 maxlength=63 value=\"" + webText(value) + "\">\n";
+}
+std::string webText2(const char *label, const String &s) { return std::string("\n<tr><td>") + label + "<td>" + webText(s); }
+std::string changeSettings(const std::string &path, const std::string &body) {
+  auto v = [&](const char *n) { return String(formValue(body, n).c_str()); };
+  if (path == "/wifi") {
+    std::string n = formValue(body, "ssid"), p = formValue(body, "pass");
+    if (n.empty() || !plain(n, 32, true)) return "That network name cannot be right.";
+    if (p.empty() && n == ssid.c_str()) return "Nothing was changed: type a password, or another network.";
+    if (!p.empty() && (p.size() < 8 || !plain(p, 63, true))) return "A Wi-Fi password has 8 to 63 characters.";
+    newSsid = n.c_str(); newPass = p.c_str(); newWifi = true; newWifiAt = millis(); wifiNews = "Trying " + newSsid + " now...";
+    return "Trying that network now. Wait half a minute, then open this page again. If it does not work, the old network stays.";
+  }
+  if (path == "/share") {
+    Share old, s;
+    bool had = loadShare(old);
+    for (const char *n : { "server", "share", "volume", "user" })
+      if (formValue(body, n).empty() || !plain(formValue(body, n), 60)) return std::string("Not saved: \"") + n + "\" is empty, or has a space or a quote in it.";
+    if (v("volume").indexOf(':') >= 0 || v("volume").indexOf('/') >= 0 || v("volume").length() > 30) return "Not saved: the disk name can only be a simple word.";
+    s.server = v("server"); s.share = v("share"); s.volume = v("volume"); s.user = v("user"); s.write = v("write") == "yes";
+    while (s.share.startsWith("/")) s.share.remove(0, 1);
+    if (!s.share.length()) return "Not saved: which share?";
+    std::string p = formValue(body, "pass");
+    if (p.empty() && !(had && old.user == s.user && old.server == s.server)) return "Not saved: type the password too.";
+    s.hash = p.empty() ? old.hash : String(ntHash(p).c_str());
+    return saveFile("/share", s.server + "\n" + s.share + "\n" + s.volume + "\n" + s.user + "\n" + s.hash + "\n" + (s.write ? "write" : "read") + "\n")
+      ? "Saved. Now open Phobos drive, in the Internet drawer." : "It could not be saved.";
+  }
+  if (path == "/forget") { LittleFS.remove("/share"); return LittleFS.exists("/share") ? "It could not be removed." : "The network drive is forgotten."; }
+  if (path == "/speed") return setSpeed(v("speed").toInt() / 10) ? "Speed changed." : "That speed cannot be used.";
+  return "";
+}
+std::string page(const std::string &method, const std::string &path, const std::string &head, const std::string &body) {
+  static const std::string token = std::to_string(rp2040.hwrand32());     // a form on somebody else's page does not know it
+  const std::string top = "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nPragma: no-cache\r\nExpires: Thu, 01 Jan 1970 00:00:00 GMT\r\n\r\n";
+  Share s;
+  if (path == "/drive") {                 // for the Drive program. No web page can make a browser send this line
+    if (Web::field(head, "X-Drive:") != "1") return "HTTP/1.0 403 No\r\n\r\n";
+    if (!loadShare(s)) return "HTTP/1.0 404 None\r\n\r\n";
+    return std::string("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n") + (s.server + "/" + s.share + "\n" + s.volume + "\n" + s.user + "\n" + s.hash + "\n" + (s.write ? "write" : "read") + "\n").c_str();
+  }
+  std::string news;
+  if (method == "POST") {
+    news = formValue(body, "token") == token ? changeSettings(path, body) : "That page was too old. Try again from here.";
+    if (news.empty()) return "HTTP/1.0 404 Not found\r\n\r\nThere is no such page.";
+  } else if (method != "GET" || path != "/") return "HTTP/1.0 404 Not found\r\n\r\nThere is no such page.";
+  bool on = WiFi.status() == WL_CONNECTED, had = loadShare(s);
+  if (!had) { s = Share(); s.server = "192.168.50.2"; s.share = "Amiga"; s.volume = "Phobos"; s.user = "amiga"; }
+  const std::string form = " method=post><input type=hidden name=token value=" + token + "><table>\n";
+  std::string o = top + "<html><head><title>Pico settings</title></head><body><h1>Pico settings</h1>\n";
+  if (!news.empty()) o += "<p><b>" + html(news) + "</b>\n<p><a href=\"/\">Back to the settings</a><hr>\n";
+  o += "<table>\n<tr><td>Wi-Fi<td>" + (on ? webText("connected to " + ssid + ", address " + WiFi.localIP().toString()) : std::string("<b>not connected</b>"));
+  if (wifiNews.length()) o += "\n<tr><td>Last change<td>" + webText(wifiNews);
+  o += webText2("Running for", span(upSeconds())) + webText2("Last start", started)
+     + webText2("Packets", String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused");
+  o += "</table>\n<h2>Network drive</h2>\n<p>" + std::string(had ? "Saved. Leave the password empty to keep it." : "Nothing is saved yet.")
+     + "\n<form action=\"/share\"" + form + box("Server", "server", s.server) + box("Share", "share", s.share) + box("Name on Workbench", "volume", s.volume)
+     + box("User", "user", s.user) + box("Password", "pass", "", true) + "<tr><td>Allow writing<td><input type=checkbox name=write value=yes" + (s.write ? " checked" : "")
+     + ">\n<tr><td><td><input type=submit value=\"Save the drive\"></table></form>\n";
+  if (had) o += "<form action=\"/forget\"" + form + "<tr><td><input type=submit value=\"Forget the drive\"></table></form>\n";
+  o += "<h2>Wi-Fi</h2>\n<form action=\"/wifi\"" + form + box("Network", "ssid", ssid) + box("Password", "pass", "", true) + "<tr><td><td><input type=submit value=\"Change the Wi-Fi\"></table></form>\n";
+  o += "<h2>Speed</h2>\n<form action=\"/speed\"" + form + "<tr><td>Most bits a second to the Amiga<td><select name=speed>";
+  for (int v : { 9600, 19200, 38400, 57600, 115200 }) o += "<option" + std::string((uint32_t)v == cps * 10 ? " selected" : "") + ">" + std::to_string(v);
+  return o + "</select>\n<tr><td><td><input type=submit value=\"Change the speed\"></table></form>\n</body></html>\n";
+}
+void tryNewWifi() {
+  newWifi = false;
+  ssid = newSsid; pass = newPass; newPass = "";
+  bool ok = joinWifi(25000);
+  String name = ssid;
+  if (ok) wifiNews = saveFile("/wifi", ssid + "\n" + pass + "\n") ? name + " works, and is saved" : name + " works, but could not be saved";
+  else { loadWifi(); joinWifi(15000); wifiNews = name + " did not work, so the old network is back"; }
+}
+
 /* ---- data from the Amiga ---- */
 void fromAmiga() {
   uint8_t b[256], out[512];
@@ -383,6 +489,8 @@ void loop() {
   static uint32_t retry = 0;
   watchdog_hw->scratch[1] = upSeconds();
   if (slip) slipLoop();
+  if (newWifi && millis() - newWifiAt > 3000) { tryNewWifi(); return; }
+  if (slip) ;
   else if (Serial.available()) fromAmiga();
   if (slip && WiFi.status() == WL_CONNECTED) ;
   else if (online) {
