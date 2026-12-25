@@ -9,7 +9,8 @@
      AT+SPEED=960            most characters a second sent to the Amiga (960 = 9600 baud), remembered
      AT+TEST=960,16          sends 2048 numbered groups (Aaaa, Aaab...) between < and >, at that speed
                              and in USB packets of that size, to find out what goes missing and how
-     ATI  about              ATE0 / ATE1  echo off / on        ATZ  reset
+     ATI  about, how long it has run, why it last started
+     ATE0 / ATE1  echo off / on        ATZ  reset
 
    Core: earlephilhower/arduino-pico, board rpipicow, with a small file system for the Wi-Fi details. */
 #include <WiFi.h>
@@ -18,6 +19,7 @@
 #include <lwip/pbuf.h>
 #include <lwip/etharp.h>
 #include <lwip_wrap.h>
+#include <hardware/watchdog.h>
 #include "router.h"
 
 const uint32_t GUARD = 1000;            // silence needed around +++
@@ -244,6 +246,20 @@ bool setSpeed(uint32_t v) {
 }
 
 /* ---- commands ---- */
+/* ---- black box: why did it last start, and how long did it run before that? ----
+   The scratch registers survive a software restart and are lost with the power. */
+const uint32_t MARK = 0x5A5A2026;
+String started;
+String span(uint32_t s) { return s < 120 ? String(s) + " s" : s < 7200 ? String(s / 60) + " min" : String(s / 3600) + " h " + String(s / 60 % 60) + " min"; }
+uint32_t upSeconds() { return time_us_64() / 1000000; }
+void readBlackBox() {
+  auto why = rp2040.getResetReason();
+  started = why == RP2040::PWRON_RESET ? "power came on, or dipped" : why == RP2040::RUN_PIN_RESET ? "reset pin"
+          : why == RP2040::SOFT_RESET ? "software restart" : why == RP2040::WDT_RESET ? "watchdog" : "unknown (" + String((int)why) + ")";
+  if (watchdog_hw->scratch[0] == MARK) started += ", after running " + span(watchdog_hw->scratch[1]);
+  watchdog_hw->scratch[1] = 0; watchdog_hw->scratch[0] = MARK;
+}
+
 void command(String s) {
   s.trim();
   if (!s.length()) return;
@@ -285,7 +301,8 @@ void command(String s) {
   else if (up.startsWith("Z")) { hangup(); echo = true; }
   else if (up.startsWith("I"))
     say("ZorroZero Pico modem\r\nWi-Fi: " + (WiFi.status() == WL_CONNECTED ? "connected, " + WiFi.localIP().toString() : String("not connected")) + "\r\nSpeed: " + String(cps * 10)
-        + "\r\nPackets: " + String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused");
+        + "\r\nPackets: " + String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused"
+        + "\r\nRunning: " + span(upSeconds()) + "\r\nLast start: " + started);
   if (up.indexOf("E0") >= 0) echo = false;
   else if (up.indexOf("E1") >= 0) echo = true;
   say("OK");                            // unknown settings are accepted: terminals send long start strings
@@ -350,6 +367,7 @@ void fromNet() {
 }
 
 void setup() {
+  readBlackBox();
   pinMode(LED_BUILTIN, OUTPUT);
   Serial.begin(115200);
   Serial.ignoreFlowControl(true);       // some emulators never raise DTR
@@ -363,6 +381,7 @@ void setup() {
 
 void loop() {
   static uint32_t retry = 0;
+  watchdog_hw->scratch[1] = upSeconds();
   if (slip) slipLoop();
   else if (Serial.available()) fromAmiga();
   if (slip && WiFi.status() == WL_CONNECTED) ;
