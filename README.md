@@ -7,6 +7,17 @@ computer. Named after Zorro, the Amiga's expansion bus, and the Zero.
 The Amiga has its own IP stack, a web browser, SSH, downloads and a network drive, and can connect by itself at every start.
 The Pi Zero version, which this project is named after, is parked and has not yet run on a real Pi.
 
+## Start here
+
+You need a THEA1200, a **Raspberry Pi Pico W**, a USB data cable, and your own Workbench 3.1 stick for it. A Linux PC builds the programs.
+
+1. Build the Pico's program and load it: see "The one to use" below.
+2. Tell the Pico your Wi-Fi name and password, once, from a terminal: `ATW"network,password"`.
+3. Make the `Internet` drawer from [amiga-apps](https://github.com/dylan7474/amiga-apps), plug the Pico into the THEA1200, and double-click `Go online`.
+
+This is a hobby project, tested on one THEA1200. The settings page suggests our own server for the network drive (`192.168.50.2`):
+type your own there.
+
 | Amiga | How it connects | What it gets |
 |---|---|---|
 | Amiga 500, 1200 and others with a serial port | Serial port, through a MAX3232 level converter | A modem that dials over Wi-Fi |
@@ -202,3 +213,7 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
 - 2026-12-25: **writing is 5 times faster** (2.0 to 11.3 KB a second). The emulator sends each character in its own USB packet, and the main loop
   was slow: it set the light, which on a Pico W goes through the Wi-Fi chip, every time round. A drawer of 54 files, 976 KB, went to the network
   drive in 138 seconds, all identical. `check_speed.py` watches this.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). `stick/Programs/Workbench + Modem.cfg` comes from OMEGA Modem, also MIT: see `stick/Programs/LICENSE-omega-modem`.
