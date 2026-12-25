@@ -2,7 +2,7 @@
 """Checks an ESP8266 (Zimodem) or Pico W modem on a USB port, as an Amiga would use it. About a minute.
 Usage: check_modem.py [DEVICE [SPEED]]     (defaults /dev/ttyUSB0 9600; the Pico is /dev/ttyACM0)"""
 import os, random, select, socket, sys, termios, threading, time, tty
-dev = sys.argv[1] if len(sys.argv) > 1 else "/dev/ttyUSB0"; speed = sys.argv[2] if len(sys.argv) > 2 else "9600"
+dev = os.path.realpath(sys.argv[1] if len(sys.argv) > 1 else "/dev/ttyUSB0"); speed = sys.argv[2] if len(sys.argv) > 2 else "9600"
 fd = os.open(dev, os.O_RDWR | os.O_NOCTTY); tty.setraw(fd)
 a = termios.tcgetattr(fd); a[2] = (a[2] & ~termios.CRTSCTS) | termios.CLOCAL | termios.CREAD
 a[4] = a[5] = getattr(termios, "B" + speed); termios.tcsetattr(fd, termios.TCSANOW, a)
