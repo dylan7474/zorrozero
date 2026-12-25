@@ -3,7 +3,9 @@
 A Raspberry Pi Zero 2 W as an expansion card for an Amiga: Wi-Fi, a modem and a Linux
 computer. Named after Zorro, the Amiga's expansion bus, and the Zero.
 
-**State: the Pico W modem WORKS on a real THEA1200 (2026-12-25), with its original software. The Pi Zero version is parked and not yet run on a real Pi.**
+**State (2026-12-25): a Raspberry Pi Pico W on a USB cable puts a real THEA1200 on the internet, with its original software.**
+The Amiga has its own IP stack, a web browser, SSH, downloads and a network drive, and can connect by itself at every start.
+The Pi Zero version, which this project is named after, is parked and has not yet run on a real Pi.
 
 | Amiga | How it connects | What it gets |
 |---|---|---|
@@ -11,8 +13,6 @@ computer. Named after Zorro, the Amiga's expansion bus, and the Zero.
 | THEA1200, or a PC | USB cable to the Pi's data port | Modem, network link and a read-only USB stick |
 
 One SD card does both, at the same time.
-
-**The Pi is parked for now. An ESP8266 does the modem part with less power, and can just be switched off.**
 
 ## The one to use: a Raspberry Pi Pico W
 
@@ -34,6 +34,7 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
   network drive details for the Drive program, Wi-Fi and speed. It lives on the SLIP side only (`pico/pico-modem/web.h`), so nothing on the Wi-Fi can
   open it. The drive's password is kept as an NT hash and never shown, but a hash is enough to log in to a share: use a separate user on the server that
   can only open one folder. Tests: `test/web-test.cpp` and `check_internet.py` (`BADWIFI=1` also tries a network that is not there).
+- `ATI` shows the same status in a terminal program: Wi-Fi, packets, how long it has run and why it last started.
 - Load a new version without touching the button: `pico/load.sh FILE.uf2`.
 - Light: short blink every 2 seconds = ready, on = in a call, off = no Wi-Fi.
 - Test: `python3 check_modem.py /dev/ttyACM0`. On THEA1200's stick: `stick/install.sh`, then choose
@@ -123,6 +124,14 @@ On Linux, install `laptop/78-mm-amiga-bridge.rules` so ModemManager leaves it al
 
 ## Still to do
 
+Pico W:
+
+- On 2026-12-25 it restarted by itself twice on a laptop, 26 seconds apart. Cause not known, not seen since. If it happens again,
+  look at "Last start" on the settings page before switching anything off.
+- Writing to the network drive is slow, about 2 KB a second (reading about 10). Cause not found.
+
+Pi Zero (parked):
+
 - Run it on a real Pi, then on an A500 and THEA1200.
 - **The USB network link reaches the Pi only.** It does not pass internet traffic on yet: that needs
   forwarding on the Pi, and a THEA1200 that accepts a USB network adapter.
@@ -169,14 +178,17 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
   A few characters were lost once ("on Friday," arrived as "o,"), so fix that before file transfers.
 - 2026-12-25: ping, line test and speed setting added. Nothing lost up to 115200 on the laptop and in Amiberry.
   The cause of the loss on the real machine is NOT proven: run Dial > Test the line there.
-- Next goal: a real IP stack on the Amiga. Plan: AmiTCP 3.0b2 (GNU, Aminet comm/net) with its own rhslip.device,
+- Then: a real IP stack on the Amiga, with AmiTCP 3.0b2 (GNU, Aminet comm/net) with its own rhslip.device,
   and SLIP + address translation (NAT) on the Pico.
 - 2026-12-25: the real THEA1200 lost 129 of 8192 characters at 9600 baud, so speed is not the cause. The line test now
   shows the size of each gap. First command after power-up no longer fails.
 - 2026-12-25: **real THEA1200, line test: nothing lost** in all five ways, 9600 to 115200. The likely cure is that the Pico
   now waits for room before writing (without DTR, TinyUSB overwrites waiting characters). One run so far.
-- 2026-12-25: AmiTCP 3.0b2 in Amiberry pinged 1.1.1.1 and telehack.com by name through the Pico. Real THEA1200 next.
+- 2026-12-25: AmiTCP 3.0b2 in Amiberry pinged 1.1.1.1 and telehack.com by name through the Pico.
 - 2026-12-25: **real THEA1200 with its own IP stack**: AmiTCP online through the Pico, telnet to telehack.com, and Aminet's
   web server answered Fetch. A 211562 byte download finished with the right size.
 - 2026-12-25: **every new connection now gets a fresh port**. An Amiga that was switched off mid-call and came back used the
   same port numbers, and could stall on the far end's old call. Tested by cutting the Amiga off twice in the middle of a copy.
+- 2026-12-25: **real THEA1200, network drive**: a folder on a Samba server, read, run from and written to.
+- 2026-12-25: settings page and black box. Tests: 15 for the web server (also with 15% of packets lost), 26 for the router, 19 on the real Pico.
+- 2026-12-25 18:15: **real THEA1200, by itself at power-on**: online, clock set, network drive on the Workbench, no windows left open.
