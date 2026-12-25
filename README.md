@@ -172,3 +172,5 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
 - 2026-12-25: **real THEA1200, line test: nothing lost** in all five ways, 9600 to 115200. The likely cure is that the Pico
   now waits for room before writing (without DTR, TinyUSB overwrites waiting characters). One run so far.
 - 2026-12-25: AmiTCP 3.0b2 in Amiberry pinged 1.1.1.1 and telehack.com by name through the Pico. Real THEA1200 next.
+- 2026-12-25: **real THEA1200 with its own IP stack**: AmiTCP online through the Pico, telnet to telehack.com, and Aminet's
+  web server answered Fetch. A big download on the real machine is still to be confirmed.
