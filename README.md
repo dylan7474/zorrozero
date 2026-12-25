@@ -23,7 +23,7 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
   `arduino-cli compile -b rp2040:rp2040:rpipicow:flash=2097152_65536 --output-dir out pico/pico-modem`
 - Load it: hold BOOTSEL while plugging it in, then copy the `.uf2` file to the drive that appears.
 - Set the Wi-Fi once from a terminal: `ATW"network,password"`. It is saved on the board, so clear it before giving it away.
-- `AT+PING"host"` sends four real pings. `AT+TEST=960` sends 8192 letters at that many characters a second, and
+- `AT+PING"host"` sends four real pings. `AT+TEST=960,16` sends 8192 letters at that many characters a second in USB packets of that size, and
   `AT+SPEED=960` sets the everyday speed (saved). Dial's menu uses all three. The speed is set here because the
   A1200's emulator opens the port at 115200 whatever the Amiga program asked for.
 - Load a new version without touching the button: `pico/load.sh FILE.uf2`.
@@ -163,3 +163,5 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
   The cause of the loss on the real machine is NOT proven: run Dial > Test the line there.
 - Next goal: a real IP stack on the Amiga. Plan: AmiTCP 3.0b2 (GNU, Aminet comm/net) with its own rhslip.device,
   and SLIP + address translation (NAT) on the Pico.
+- 2026-12-25: the real THEA1200 lost 129 of 8192 characters at 9600 baud, so speed is not the cause. The line test now
+  shows the size of each gap. First command after power-up no longer fails.

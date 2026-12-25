@@ -7,7 +7,8 @@
      +++ (wait) ATH          hang up        ATO  back to the call
      AT+PING"host"           four pings, with times
      AT+SPEED=960            most characters a second sent to the Amiga (960 = 9600 baud), remembered
-     AT+TEST=960             sends 8192 letters between < and > at that speed, to count what arrives
+     AT+TEST=960,16          sends 2048 numbered groups (Aaaa, Aaab...) between < and >, at that speed
+                             and in USB packets of that size, to find out what goes missing and how
      ATI  about              ATE0 / ATE1  echo off / on        ATZ  reset
 
    Core: earlephilhower/arduino-pico, board rpipicow, with a small file system for the Wi-Fi details. */
@@ -30,14 +31,18 @@ uint32_t answered[4][8];                // each telnet request is answered once,
    THEA1200's emulator opens the port at 115200 whatever the Amiga program chose, and characters
    were lost when we sent that fast. So the speed is set here instead. */
 uint32_t cps = 960;
+size_t packet = 16;                     // characters in one USB packet
 uint32_t paceAt = 0;
 void put(const uint8_t *d, size_t n) {
   while (n) {
-    size_t c = n > 16 ? 16 : n;
+    size_t c = n > packet ? packet : n;
     while ((int32_t)(micros() - paceAt) < 0) yield();
     paceAt = micros() + c * 1000000ULL / cps;
+    // Without DTR the USB library overwrites waiting characters instead of refusing new ones
+    for (uint32_t t = millis(); Serial.availableForWrite() < (int)c && millis() - t < 5000;) yield();
     size_t sent = 0;                    // the Amiga may be busy: wait for it up to 5 seconds
     for (uint32_t t = millis(); sent < c && millis() - t < 5000;) sent += Serial.write(d + sent, c - sent);
+    Serial.flush();
     d += c; n -= c;
   }
   Serial.flush();
@@ -122,18 +127,22 @@ void ping(String host) {
   say("OK");
 }
 
-void test(uint32_t at) {
+void test(uint32_t at, size_t size) {
   uint32_t was = cps;
-  cps = at;
+  cps = at; packet = size;
   put("\r\n<");
-  for (int i = 0; i < 128; i++) {
-    char l[67];
-    for (int k = 0; k < 64; k++) l[k] = 'A' + (i + k) % 26;
-    l[64] = '\r'; l[65] = '\n'; l[66] = 0;
-    put((uint8_t *)l, 66);
+  static uint8_t b[256];
+  for (int i = 0; i < 2048; i += 64) {
+    for (int k = 0; k < 64; k++) {
+      int v = i + k;
+      b[k * 4 + 3] = 'a' + v % 26; v /= 26;
+      b[k * 4 + 2] = 'a' + v % 26; v /= 26;
+      b[k * 4 + 1] = 'a' + v; b[k * 4] = 'A';
+    }
+    put(b, sizeof b);
   }
   put(">");
-  cps = was;
+  cps = was; packet = 16;
   say("OK");
 }
 
@@ -151,7 +160,9 @@ void command(String s) {
   s.trim();
   if (!s.length()) return;
   String up = s; up.toUpperCase();
-  if (!up.startsWith("AT")) { say("ERROR"); return; }
+  int at = up.indexOf("AT");              // skip anything left over in front of the command
+  if (at < 0) { say("ERROR"); return; }
+  s = s.substring(at); up = up.substring(at);
   s = s.substring(2); s.trim(); up = up.substring(2); up.trim();
   if (up.startsWith("D")) {
     bool t = up.startsWith("DT") || up.startsWith("DP");
@@ -161,7 +172,8 @@ void command(String s) {
   if (up.startsWith("+PING")) { ping(s.substring(5)); return; }
   if (up.startsWith("+TEST=")) {
     long v = s.substring(6).toInt();
-    if (v < 30 || v > 11520) say("ERROR"); else test(v);
+    int comma = s.indexOf(','), size = comma > 0 ? s.substring(comma + 1).toInt() : 16;
+    if (v < 30 || v > 11520 || size < 1 || size > 64) say("ERROR"); else test(v, size);
     return;
   }
   if (up.startsWith("+SPEED=")) { say(setSpeed(s.substring(7).toInt()) ? "OK" : "ERROR"); return; }
@@ -256,8 +268,7 @@ void setup() {
   File f = LittleFS.open("/speed", "r");
   if (f) { long v = f.readStringUntil('\n').toInt(); if (v >= 30 && v <= 11520) cps = v; f.close(); }
   joinWifi(15000);
-  say("ZorroZero Pico modem");
-  say("READY");
+  // no greeting here: the A1200 echoes it back before Dial opens the port, and it spoiled the first command
 }
 
 void loop() {
