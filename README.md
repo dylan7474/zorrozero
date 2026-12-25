@@ -1,0 +1,112 @@
+# ZorroZero
+
+A Raspberry Pi Zero 2 W as an expansion card for an Amiga: Wi-Fi, a modem and a Linux
+computer. Named after Zorro, the Amiga's expansion bus, and the Zero.
+
+**State: tested in a virtual machine and in Amiberry. Not yet run on a real Pi or a real Amiga.**
+
+| Amiga | How it connects | What it gets |
+|---|---|---|
+| Amiga 500, 1200 and others with a serial port | Serial port, through a MAX3232 level converter | A modem that dials over Wi-Fi |
+| THEA1200, or a PC | USB cable to the Pi's data port | Modem, network link and a read-only USB stick |
+
+One SD card does both, at the same time.
+
+## The modem
+
+Use any terminal program, 9600 baud, 8N1.
+
+    ATDT host:port    connect, for example to a bulletin board (port 23 if left out)
+    ATDT linux        log in to the Pi itself
+    ATDT test         echo test
+    +++ (wait) ATH    hang up
+
+To change the serial speed, edit `/etc/default/bridge-serial` on the Pi and set the same
+speed in the Amiga's Serial preferences.
+
+## Power and electrical safety: read before connecting
+
+**Amiga serial port (A500)**
+
+- **Never connect it straight to the Pi.** It uses about +/-12 V signals and the Pi's pins take
+  3.3 V at most. Use a **MAX3232** board (not a MAX232, which is a 5 V part).
+- **Leave pins 9 and 10 of the Amiga's serial port empty.** On an A500 they carry +12 V and -12 V power.
+- Power the Pi from its own 5 V supply (2 A or more, a good make) into **PWR IN**.
+- Connect and disconnect with both machines switched off.
+
+| Amiga 25-pin serial | MAX3232 board | Pi header |
+|---|---|---|
+| 2 (sends) | RS232 in -> TTL out | pin 10 (GPIO15, receives) |
+| 3 (receives) | RS232 out <- TTL in | pin 8 (GPIO14, sends) |
+| 7 (ground) | GND | pin 6 (ground) |
+| - | VCC | pin 1 (**3.3 V, not 5 V**) |
+
+Some terminal programs wait for handshake signals. If nothing happens, join 4 to 5, and 6 to 8 to 20,
+at the Amiga end. Check with a meter that the TTL side never goes above 3.3 V before connecting the Pi.
+
+**USB (THEA1200)**
+
+- The Pi's two USB sockets are believed to share one 5 V line with nothing between them. Check:
+  measure from the 5 V contact of one to the other with the power off.
+- So **never use PWR IN and a normal USB cable together**. The Pi's supply would push current back
+  into the THEA1200's port.
+- Pick one: power it from the THEA1200 alone with a normal cable, **or** use its own supply and a
+  USB cable whose 5 V wire (red) is cut and insulated. Keep the ground wire.
+- We do not know how much current a THEA1200 port can give. The Pi asks for up to 500 mA, the most
+  a USB 2 port has to supply. Measure with a USB power meter, and look for `throttled=0x0` from
+  `vcgencmd get_throttled` on the Pi. Anything else means the voltage dropped.
+
+## Making the SD card
+
+You need `mtools` and `openssl`, a Raspberry Pi OS Lite image in `image/`, an SSH key in
+`~/.ssh/id_ed25519.pub`, and a `wpa_supplicant.conf` with your Wi-Fi (set its path in `make-image.py`).
+
+1. `python3 make-image.py` makes `local/zorrozero.img`. **It holds the Wi-Fi password: never share it.**
+2. Write it to the SD card. Check the block device first: this wipes the card.
+3. Start the Pi on a normal supply (PWR IN) and wait a few minutes.
+4. `scp -r pi bridge@zorrozero.local:` then `ssh bridge@zorrozero.local sudo sh pi/install.sh`, and restart it.
+
+For USB, a PC should then see an address in 10.55.0.x, `/dev/ttyACM0` and a read-only stick called BRIDGE.
+On Linux, install `laptop/78-mm-amiga-bridge.rules` so ModemManager leaves it alone.
+
+## Still to do
+
+- Run it on a real Pi, then on an A500 and THEA1200.
+- **The USB network link reaches the Pi only.** It does not pass internet traffic on yet: that needs
+  forwarding on the Pi, and a THEA1200 that accepts a USB network adapter.
+- Real internet programs on an A500 would need SLIP or PPP over the serial line.
+- A read-only system, so it can just be switched off. Until then, shut it down first.
+
+## Folders
+
+- `pi/` what goes on the Pi, `vm/` tests in a virtual machine, `laptop/` settings for a Linux PC
+- `local/` and `image/` are private or large and are not in the repo
+
+Amiga programs live in [amiga-apps](https://github.com/dylan7474/amiga-apps).
+
+## Results (laptop, Amiberry 8.6)
+
+- 2026-12-24 step 3 PASS: Kickstart 3.1 (A1200, Amiga Forever) + Workbench 3.1 disk, `bsdsocket_emu=true`:
+  `version bsdsocket.library` = 4.1. With it off: "object not found".
+- ROM and disks are in `local/amiga/` (PRIVATE, from Amiga Forever); use `kick31-a1200.rom`.
+- 2026-12-24 USB scripts (pretend port, dummy_hcd): network, DHCP, ping, serial modem, read-only stick all PASS, 10 checks.
+- ModemManager grabbed the bridge as a 4G modem and took its network link: fixed by `laptop/78-mm-amiga-bridge.rules` (installed).
+- Creating the devices sometimes failed with -2, cause not known (maybe only the pretend port). RETRYING on the same gadget
+  hit a kernel BUG in register_netdevice and jammed all networking on the laptop. Retry removed. Run test_gadget.sh ONLY
+  in a virtual machine.
+- `test_workbench.sh` PASS 2026-12-24: Workbench 3.1 -> bebbossh 1.53 -> SSH on this computer; login ~2 s, 1 MB copied both ways at ~65 KB/s. No USB involved, safe to run.
+- `local/workbench` = Workbench 3.1 hard-drive folder with bebbossh, telnet and DCTelnet added.
+- `local/thea1200-stick/` = files to copy to a FAT32 USB stick for the real machine; start with Bridge/CHECKS.TXT.
+
+## Virtual machine tests (2026-12-24, Debian 13 VM, real installer and services): all PASS
+
+`vm/start.sh` starts it, `vm/ssh.sh <command>` runs things in it, `vm/check.py` is the full check, `vm/loop.sh` the create/remove test.
+Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at boot in the VM.
+
+- 13 checks pass: services, DHCP without router/DNS, ping, telnet on USB only, modem, `ATDT linux`, hang up, read-only stick.
+- 5 starts out of 5 good; still good after 20 quick drops of the USB device and 3 restarts of the bridge.
+- The -2 failure comes from RELOADING the pretend port (55 of 60 failed; 60 of 60 fine when it stays loaded). A Pi's port is never reloaded.
+- Fixed on the way: telnet socket held up boot for 90 s; ordering circle dropped services at random; modem gave up after 5 quick unplugs.
+- Not tested: real Pi hardware, the card image starting, a Workbench terminal on the modem, Amiberry Lite, THEA1200 itself.
+- 2026-12-25: serial modem for the A500 added. Installer run again in a fresh VM: 7 serial checks (`vm/check_serial.py`,
+  includes a real connection to the internet) and all 13 USB checks PASS.

@@ -1,0 +1,72 @@
+#!/bin/sh
+# Make the Pi appear as USB network + serial + read-only stick on its data port.
+# Usage: bridge-gadget up|down
+set -eu
+G=/sys/kernel/config/usb_gadget/bridge
+STICK=${BRIDGE_STICK:-/var/lib/amiga-bridge/stick.img}
+
+down() {
+    [ -d "$G" ] || return 0
+    echo "" > "$G/UDC" 2>/dev/null || true
+    rm -f "$G"/configs/c.1/*.usb0
+    rmdir "$G"/configs/c.1/strings/0x409 "$G"/configs/c.1 2>/dev/null || true
+    rmdir "$G"/functions/* 2>/dev/null || true
+    rmdir "$G"/strings/0x409 "$G"
+}
+
+up() {
+    modprobe libcomposite
+    mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+    down
+    mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409"
+    cd "$G"
+    echo 0x1d6b > idVendor      # Linux Foundation
+    echo 0x0104 > idProduct     # multifunction composite gadget
+    echo 0x0200 > bcdUSB
+    # Class EF/02/01: the host must read the interface association descriptors.
+    echo 0xEF > bDeviceClass
+    echo 0x02 > bDeviceSubClass
+    echo 0x01 > bDeviceProtocol
+    echo 0001 > strings/0x409/serialnumber
+    echo "Amiga Bridge" > strings/0x409/manufacturer
+    echo "Amiga Bridge" > strings/0x409/product
+    echo "Network, serial, stick" > configs/c.1/strings/0x409/configuration
+    echo 500 > configs/c.1/MaxPower
+
+    mkdir functions/ecm.usb0
+    echo 02:41:4d:49:47:01 > functions/ecm.usb0/host_addr
+    echo 02:41:4d:49:47:02 > functions/ecm.usb0/dev_addr
+    mkdir functions/acm.usb0
+    mkdir functions/mass_storage.usb0
+    echo 1 > functions/mass_storage.usb0/lun.0/removable
+    echo 1 > functions/mass_storage.usb0/lun.0/ro
+    echo "$STICK" > functions/mass_storage.usb0/lun.0/file
+    for f in ecm acm mass_storage; do ln -s functions/$f.usb0 configs/c.1/; done
+
+    udc=
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        udc=$(ls /sys/class/udc | head -n 1)
+        [ -n "$udc" ] && break
+        sleep 1
+    done
+    [ -n "$udc" ] || { echo "No USB device controller: is dtoverlay=dwc2 in config.txt?" >&2; exit 1; }
+    # NEVER write UDC again after a failure: a half-registered network function makes a
+    # second attempt crash the kernel (seen 2026-12-24). Take it all down; systemd starts afresh.
+    if ! (echo "$udc" > UDC); then
+        cd /
+        down
+        echo "USB controller $udc refused the devices" >&2
+        exit 1
+    fi
+
+    ifname=$(cat functions/ecm.usb0/ifname)
+    [ "$ifname" = usb0 ] || { echo "Expected usb0, got $ifname" >&2; exit 1; }
+    ip addr replace 10.55.0.1/24 dev usb0
+    ip link set usb0 up
+}
+
+case "${1:-}" in
+    up) up ;;
+    down) down ;;
+    *) echo "Usage: $0 up|down" >&2; exit 2 ;;
+esac

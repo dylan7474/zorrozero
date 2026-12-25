@@ -1,0 +1,16 @@
+# private: Wi-Fi password, Pi password, keys, Amiga ROMs and disks
+/local/
+*.rom
+*.adf
+*.hdf
+wpa_supplicant.conf
+# large or made by scripts
+/image/
+/vm/key
+/vm/key.pub
+/vm/seed/
+/vm/*.iso
+/vm/*.qcow2
+/vm/*.log
+/vm/*.sock
+__pycache__/

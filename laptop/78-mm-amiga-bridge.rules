@@ -1,0 +1,4 @@
+# The Amiga Bridge answers like a real modem, so ModemManager would claim it as mobile broadband
+# and take its network adapter away from NetworkManager. Leave it alone.
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{product}=="Amiga Bridge", ENV{ID_MM_DEVICE_IGNORE}="1"
+ACTION!="remove", SUBSYSTEMS=="usb", ATTRS{product}=="Amiga Bridge", ENV{ID_MM_PORT_IGNORE}="1"
