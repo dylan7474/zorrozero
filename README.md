@@ -12,7 +12,32 @@ computer. Named after Zorro, the Amiga's expansion bus, and the Zero.
 
 One SD card does both, at the same time.
 
-## The modem
+**The Pi is parked for now. An ESP8266 does the modem part with less power, and can just be switched off.**
+
+## The small version: an ESP8266 (D1 mini) as a USB modem
+
+It runs [Zimodem](https://github.com/bozimmerman/Zimodem), not our own program. Built with version a534e51 (4.0.3)
+and ESP8266 Arduino core 3.1.2:
+
+    arduino-cli compile -b esp8266:esp8266:d1_mini:eesz=4M2M,xtal=160 --output-dir out Zimodem/zimodem
+    esptool --port /dev/ttyUSB0 write-flash --erase-all 0 out/zimodem.ino.bin
+
+First time, at **1200 baud** in a terminal such as `picocom -b 1200 /dev/ttyUSB0`:
+
+    ATW"network,password"     join the Wi-Fi
+    ATB9600                   change speed, then set the terminal to 9600 as well
+    AT&W                      save. Without this it forgets when switched off
+
+`ATDT"host:port"` calls a bulletin board, `ATD"host:port"` sends raw data with nothing changed. The quotes are needed.
+`esp8266/check_modem.py` tests it in under a minute. The Amiga program is `dial` in amiga-apps.
+
+- Opening the serial port restarts the board: wait about 8 seconds for READY.
+- **The Wi-Fi password is stored on the board**, so wipe it before giving it away (`esptool erase-flash`).
+- For an A500 it needs a MAX3232, the same as the Pi (below).
+- THEA1200, not tried yet: add `serial_port=/dev/ttyUSB0` to `thea1200_system.uae` on the stick.
+- Zimodem also has SLIP and PPP (`AT+SLIP`, `AT+PPP`), for real internet programs on the Amiga. Not tried yet.
+
+## The Pi's modem
 
 Use any terminal program, 9600 baud, 8N1.
 
@@ -110,3 +135,5 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
 - Not tested: real Pi hardware, the card image starting, a Workbench terminal on the modem, Amiberry Lite, THEA1200 itself.
 - 2026-12-25: serial modem for the A500 added. Installer run again in a fresh VM: 7 serial checks (`vm/check_serial.py`,
   includes a real connection to the internet) and all 13 USB checks PASS.
+- 2026-12-25: D1 mini with Zimodem: 8 checks PASS (restart, dialling out, 8 KB each way identical). Workbench 3.1 in Amiberry
+  called telehack.com through it with `dial`: typing, hang up, quit PASS.
