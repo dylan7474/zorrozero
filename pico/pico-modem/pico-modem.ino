@@ -14,6 +14,11 @@
    Core: earlephilhower/arduino-pico, board rpipicow, with a small file system for the Wi-Fi details. */
 #include <WiFi.h>
 #include <LittleFS.h>
+#include <lwip/netif.h>
+#include <lwip/pbuf.h>
+#include <lwip/etharp.h>
+#include <lwip_wrap.h>
+#include "router.h"
 
 const uint32_t GUARD = 1000;            // silence needed around +++
 enum { IAC = 255, DONT = 254, DO = 253, WONT = 252, WILL = 251, SB = 250, SE = 240 };
@@ -64,6 +69,7 @@ bool joinWifi(uint32_t wait) {
   WiFi.setHostname("zorrozero-pico");
   WiFi.begin(ssid.c_str(), pass.length() ? pass.c_str() : nullptr);
   for (uint32_t t = millis(); millis() - t < wait && WiFi.status() != WL_CONNECTED;) delay(50);
+  WiFi.noLowPowerMode();                // answers come at once instead of up to 0.1 s later
   return WiFi.status() == WL_CONNECTED;
 }
 
@@ -98,6 +104,87 @@ void dial(String to, bool isTelnet) {
   telnet = isTelnet; tState = 0; tActive = false;
   memset(answered, 0, sizeof(answered));
   connected();
+}
+
+void command(String s);
+
+/* ---- internet mode: the Amiga has its own IP stack (AmiTCP) and sends packets by SLIP ----
+   It starts by itself at the first SLIP byte, and ends when a terminal program says AT. */
+extern struct netif *__getCYW43Netif();
+bool slip = false;
+SlipIn slipIn;
+SlipOut<32768> slipOut;
+netif_input_fn wifiInput = nullptr;
+
+void packetToNet(uint8_t *d, int n) {
+  struct netif *nif = __getCYW43Netif();
+  if (!nif) return;
+  struct pbuf *p = pbuf_alloc(PBUF_LINK, n, PBUF_RAM);
+  if (!p) return;                       // full: TCP will send it again
+  pbuf_take(p, d, n);
+  ip4_addr_t to;
+  memcpy(&to, d + 16, 4);
+  nif->output(nif, p, &to);             // finds the neighbour or the home router by itself
+  pbuf_free(p);
+}
+void packetToAmiga(uint8_t *d, int n) { slipOut.add(d, n); }
+uint32_t clockMs() { return millis(); }
+Router router(packetToNet, packetToAmiga, clockMs);
+
+/* Every packet from the Wi-Fi comes past here first. The Amiga's go into the queue. */
+err_t wifiHook(struct pbuf *p, struct netif *nif) {
+  static uint8_t b[1520];
+  if (slip && p->tot_len > 34 && p->tot_len <= sizeof(b) + 14) {
+    uint8_t h[34];
+    pbuf_copy_partial(p, h, 34, 0);
+    if (h[12] == 8 && h[13] == 0 && !memcmp(h + 30, router.me, 4)) {
+      int n = pbuf_copy_partial(p, b, sizeof b, 14);
+      if (router.fromNet(b, n)) { pbuf_free(p); return ERR_OK; }
+    }
+  }
+  return wifiInput(p, nif);
+}
+
+void slipSetup() {                      // again every second: the Wi-Fi may have come back with a new address
+  LWIPMutex m;
+  struct netif *nif = __getCYW43Netif();
+  if (!nif) return;
+  if (nif->input != wifiHook) { wifiInput = nif->input; nif->input = wifiHook; }
+  uint32_t a = WiFi.status() == WL_CONNECTED ? (uint32_t)WiFi.localIP() : 0, d = WiFi.dnsIP();
+  memcpy(router.me, &a, 4); memcpy(router.dns, &d, 4);
+}
+
+void slipStart() {
+  { LWIPMutex m; slipOut.clear(); slip = true; }
+  slipIn.len = 0; slipIn.esc = slipIn.bad = false;
+  slipSetup();
+}
+
+void slipLoop() {
+  static uint32_t check = 0;
+  if (millis() - check > 1000) { check = millis(); slipSetup(); }
+  for (int i = 0; i < 512 && Serial.available(); i++) {
+    int c = Serial.read();
+    if (c < 0) break;
+    int n = slipIn.add(c);
+    if (n) { LWIPMutex m; router.fromAmiga(slipIn.buf, n); continue; }
+    // a packet starts with 0x45, so this can only be somebody typing
+    if (c == 13 && slipIn.len >= 3 && slipIn.len < 250) {
+      String l;
+      for (int k = 0; k < slipIn.len - 1; k++) l += (char)slipIn.buf[k];
+      String u = l; u.toUpperCase();
+      int at = u.lastIndexOf("AT");
+      if (slipIn.buf[0] != 0x45 && at >= 0) { slip = false; line = ""; command(l.substring(at)); return; }
+    }
+  }
+  // Never wait here: if both ends waited for each other, nothing would move
+  if ((int32_t)(micros() - paceAt) >= 0 && !slipOut.empty() && Serial.availableForWrite() >= 64) {
+    uint8_t b[64];
+    int n = slipOut.take(b, 64);
+    paceAt = micros() + n * 1000000ULL / cps;
+    Serial.write(b, n);
+    Serial.flush();
+  }
 }
 
 /* ---- extras ---- */
@@ -196,7 +283,8 @@ void command(String s) {
   if (up.startsWith("H")) hangup();
   else if (up.startsWith("Z")) { hangup(); echo = true; }
   else if (up.startsWith("I"))
-    say("ZorroZero Pico modem\r\nWi-Fi: " + (WiFi.status() == WL_CONNECTED ? "connected, " + WiFi.localIP().toString() : String("not connected")) + "\r\nSpeed: " + String(cps * 10));
+    say("ZorroZero Pico modem\r\nWi-Fi: " + (WiFi.status() == WL_CONNECTED ? "connected, " + WiFi.localIP().toString() : String("not connected")) + "\r\nSpeed: " + String(cps * 10)
+        + "\r\nPackets: " + String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused");
   if (up.indexOf("E0") >= 0) echo = false;
   else if (up.indexOf("E1") >= 0) echo = true;
   say("OK");                            // unknown settings are accepted: terminals send long start strings
@@ -209,6 +297,7 @@ void fromAmiga() {
   if (!online) {
     int c = Serial.read();
     if (c < 0) return;
+    if (c == S_END) { line = ""; slipStart(); return; }
     if (echo) { uint8_t e = c; put(&e, 1); }
     if (c == 8 || c == 127) { if (line.length()) line.remove(line.length() - 1); }
     else if (c == 13) { String l = line; line = ""; command(l); }
@@ -273,8 +362,10 @@ void setup() {
 
 void loop() {
   static uint32_t retry = 0;
-  if (Serial.available()) fromAmiga();
-  if (online) {
+  if (slip) slipLoop();
+  else if (Serial.available()) fromAmiga();
+  if (slip && WiFi.status() == WL_CONNECTED) ;
+  else if (online) {
     if (net.available()) fromNet();
     else if (!net.connected()) { hangup(); say("NO CARRIER"); }
     if (plusses == 3 && millis() - lastRx >= GUARD) { online = false; plusses = 0; say("OK"); }
@@ -283,5 +374,5 @@ void loop() {
     joinWifi(8000);
   }
   // light: on = in a call, off = no Wi-Fi, a short blink every 2 s = ready
-  digitalWrite(LED_BUILTIN, online || (WiFi.status() == WL_CONNECTED && millis() % 2000 < 60));
+  digitalWrite(LED_BUILTIN, online || (slip && WiFi.status() == WL_CONNECTED) || (WiFi.status() == WL_CONNECTED && millis() % 2000 < 60));
 }

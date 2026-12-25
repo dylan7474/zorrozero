@@ -26,6 +26,10 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
 - `AT+PING"host"` sends four real pings. `AT+TEST=960,16` sends 8192 letters at that many characters a second in USB packets of that size, and
   `AT+SPEED=960` sets the everyday speed (saved). Dial's menu uses all three. The speed is set here because the
   A1200's emulator opens the port at 115200 whatever the Amiga program asked for.
+- **Internet mode**, for an Amiga with its own IP stack: it starts by itself when SLIP packets arrive, and ends when a
+  terminal program sends `AT`. The Pico is then a small router (`router.h`: SLIP and NAT). The Amiga is 10.77.0.2, the
+  Pico is 10.77.0.1 and also answers for the name server. The AmiTCP drawer is made in amiga-apps, folder `internet`.
+  Tests: `test/router-test.cpp` (no network) and `python3 check_internet.py /dev/ttyACM0` (the real Pico).
 - Load a new version without touching the button: `pico/load.sh FILE.uf2`.
 - Light: short blink every 2 seconds = ready, on = in a call, off = no Wi-Fi.
 - Test: `python3 check_modem.py /dev/ttyACM0`. On THEA1200's stick: `stick/install.sh`, then choose
@@ -167,3 +171,4 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
   shows the size of each gap. First command after power-up no longer fails.
 - 2026-12-25: **real THEA1200, line test: nothing lost** in all five ways, 9600 to 115200. The likely cure is that the Pico
   now waits for room before writing (without DTR, TinyUSB overwrites waiting characters). One run so far.
+- 2026-12-25: AmiTCP 3.0b2 in Amiberry pinged 1.1.1.1 and telehack.com by name through the Pico. Real THEA1200 next.
