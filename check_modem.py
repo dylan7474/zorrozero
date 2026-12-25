@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Checks a Zimodem ESP8266 on a USB port, as an Amiga would use it. About a minute.
-Usage: check_modem.py [DEVICE [SPEED]]     (defaults /dev/ttyUSB0 9600)"""
+"""Checks an ESP8266 (Zimodem) or Pico W modem on a USB port, as an Amiga would use it. About a minute.
+Usage: check_modem.py [DEVICE [SPEED]]     (defaults /dev/ttyUSB0 9600; the Pico is /dev/ttyACM0)"""
 import os, random, select, socket, sys, termios, threading, time, tty
 dev = sys.argv[1] if len(sys.argv) > 1 else "/dev/ttyUSB0"; speed = sys.argv[2] if len(sys.argv) > 2 else "9600"
 fd = os.open(dev, os.O_RDWR | os.O_NOCTTY); tty.setraw(fd)
@@ -16,11 +16,12 @@ def until(want, t):
     return want in g, g
 def hangup():
     time.sleep(1.3); os.write(fd, b"+++"); time.sleep(1.5); os.write(fd, b"ATH0\r"); until(b"OK", 4)
-# DTR/RTS restart a D1 mini: the same as switching it on.
-import fcntl, struct
-def line(bit, on): fcntl.ioctl(fd, termios.TIOCMBIS if on else termios.TIOCMBIC, struct.pack("I", bit))
-line(termios.TIOCM_DTR, False); line(termios.TIOCM_RTS, True); time.sleep(.2); line(termios.TIOCM_RTS, False)
-t = time.monotonic(); ok, g = until(b"READY", 30); chk(ok, "ready after a restart, settings kept", f"{time.monotonic()-t:.1f} s")
+if "ACM" not in dev:      # the Pico cannot be restarted this way
+    # DTR/RTS restart a D1 mini: the same as switching it on.
+    import fcntl, struct
+    def line(bit, on): fcntl.ioctl(fd, termios.TIOCMBIS if on else termios.TIOCMBIC, struct.pack("I", bit))
+    line(termios.TIOCM_DTR, False); line(termios.TIOCM_RTS, True); time.sleep(.2); line(termios.TIOCM_RTS, False)
+    t = time.monotonic(); ok, g = until(b"READY", 30); chk(ok, "ready after a restart, settings kept", f"{time.monotonic()-t:.1f} s")
 os.write(fd, b"AT\r"); chk(until(b"OK", 5)[0], "answers AT")
 os.write(fd, b'ATDT"example.com:80"\r'); ok, g = until(b"CONNECT", 20); chk(ok, "dials a web server", repr(g[-60:]) if not ok else ""); until(b"\0never", .5)  # typing at once after CONNECT loses characters
 os.write(fd, b"HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n"); ok, g = until(b"NO CARRIER", 15); chk(b"HTTP/1." in g, "gets the answer"); chk(ok, "says NO CARRIER at the end")

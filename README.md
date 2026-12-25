@@ -14,7 +14,22 @@ One SD card does both, at the same time.
 
 **The Pi is parked for now. An ESP8266 does the modem part with less power, and can just be switched off.**
 
-## The small version: an ESP8266 (D1 mini) as a USB modem
+## The one to use: a Raspberry Pi Pico W
+
+THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for FTDI chips, but **not for CH340
+(most D1 minis) or CP2102 (many ESP32 boards)**. A Pico W is CDC-ACM and has Wi-Fi: one board, one cable.
+
+- Program: `pico/pico-modem`. Built with arduino-pico 6.5.0:
+  `arduino-cli compile -b rp2040:rp2040:rpipicow:flash=2097152_65536 --output-dir out pico/pico-modem`
+- Load it: hold BOOTSEL while plugging it in, then copy the `.uf2` file to the drive that appears.
+- Set the Wi-Fi once from a terminal: `ATW"network,password"`. It is saved on the board, so clear it before giving it away.
+- Light: short blink every 2 seconds = ready, on = in a call, off = no Wi-Fi.
+- Test: `python3 check_modem.py /dev/ttyACM0`. On THEA1200's stick: `stick/install.sh`, then choose
+  Media Access > Programs > **Workbench + Modem** and open Dial.
+- Opening the port at exactly 1200 baud makes a Pico wait for a new program. Unplug it and plug it in again.
+- An ESP32-S3 can do the same, and full internet too: [OMEGA Modem](https://github.com/dimitrihilverda/omega-modem).
+
+## An ESP8266 (D1 mini) as a USB modem: for PCs and the A500, NOT THEA1200
 
 It runs [Zimodem](https://github.com/bozimmerman/Zimodem), not our own program. Built with version a534e51 (4.0.3)
 and ESP8266 Arduino core 3.1.2:
@@ -29,12 +44,12 @@ First time, at **1200 baud** in a terminal such as `picocom -b 1200 /dev/ttyUSB0
     AT&W                      save. Without this it forgets when switched off
 
 `ATDT"host:port"` calls a bulletin board, `ATD"host:port"` sends raw data with nothing changed. The quotes are needed.
-`esp8266/check_modem.py` tests it in under a minute. The Amiga program is `dial` in amiga-apps.
+`check_modem.py` tests it in under a minute. The Amiga program is `dial` in amiga-apps.
 
 - Opening the serial port restarts the board: wait about 8 seconds for READY.
 - **The Wi-Fi password is stored on the board**, so wipe it before giving it away (`esptool erase-flash`).
 - For an A500 it needs a MAX3232, the same as the Pi (below).
-- THEA1200, not tried yet: add `serial_port=/dev/ttyUSB0` to `thea1200_system.uae` on the stick.
+- It does not work on THEA1200: no driver for its CH340 chip (tried 2026-12-25).
 - Zimodem also has SLIP and PPP (`AT+SLIP`, `AT+PPP`), for real internet programs on the Amiga. Not tried yet.
 
 ## The Pi's modem
@@ -137,3 +152,4 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
   includes a real connection to the internet) and all 13 USB checks PASS.
 - 2026-12-25: D1 mini with Zimodem: 8 checks PASS (restart, dialling out, 8 KB each way identical). Workbench 3.1 in Amiberry
   called telehack.com through it with `dial`: typing, hang up, quit PASS.
+- 2026-12-25: Pico W modem: 7 checks PASS, and Workbench in Amiberry with the new menu entry called telehack.com through it. Real THEA1200 next.
