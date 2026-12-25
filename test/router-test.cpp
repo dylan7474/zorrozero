@@ -42,7 +42,7 @@ int main() {
   for (int proto : { 6, 17 }) {
     std::string n = proto == 6 ? "TCP" : "UDP"; bool a = true, b = true, c = true;
     for (int i = 0; i < 2000; i++) {
-      int port = 1024 + rand() % 60000, sz = rand() % 1400; T += 10;
+      int port = 1024 + rand() % 60000, sz = 1 + rand() % 1400; T += 10;
       P p = mk(proto, AMI, SRV, port, 80, sz); send(p);
       a &= good(net) && from(net, ME) && to(net, SRV) && net[8] == 63 && Router::get(&net[22]) == 80 && !memcmp(&net[28 + (proto == 6) * 12], &p[28 + (proto == 6) * 12], sz);
       int e = Router::get(&net[20]);
@@ -70,6 +70,14 @@ int main() {
     for (int i = 0; i < 500; i++) { T += 5; if (i % 10 == 0) for (int k = 0; k < 40; k++) recv(mk(6, SRV, ME, 80, e[k])); send(mk(17, AMI, SRV, 9000 + i, 53)); }
     bool a = true; for (int i = 0; i < 40; i++) a &= recv(mk(6, SRV, ME, 80, e[i])) && Router::get(&ami[22]) == 3000 + i;
     ok(a, "40 connections survive 500 name lookups"); }
+  { auto tcp = [](int flags, int isn) { P p = mk(6, AMI, SRV, 1024, 445); p[33] = flags; Router::set(&p[26], isn); l4sum(p); send(p); return Router::get(&net[20]); };
+    int a = tcp(2, 7), b = tcp(2, 7); ok(a == b, "a SYN sent again keeps its port");
+    int c = tcp(16, 8); ok(a == c, "the rest of the call keeps it too");
+    int d = tcp(2, 7); ok(d != a, "a restarted Amiga gets a new port, even with the same number");
+    int e = tcp(2, 9); ok(e != d, "and with a different number");
+    ok(tcp(16, 10) == e && good(net), "the new call then keeps its port");
+    P q = mk(6, SRV, ME, 445, a); ok(!recv(q) && ami.empty(), "the dead call no longer reaches the Amiga");
+    q = mk(6, SRV, ME, 445, e); ok(recv(q) && Router::get(&ami[22]) == 1024, "the new call does"); }
   { static SlipOut<4096> o; static SlipIn in; bool a = true; int got = 0, sent = 0; std::vector<P> want;
     for (int i = 0; i < 20000; i++) {
       P p(1 + rand() % 1500); for (auto &x : p) x = rand() % 3 ? rand() : rand() % 2 ? 0xC0 : 0xDB;

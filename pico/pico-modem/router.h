@@ -74,8 +74,8 @@ struct Router {
   uint32_t out = 0, in = 0, bad = 0;
 
   enum { TCP = 6, UDP = 17, ICMP = 1, N = 96, FIRST = 20000, PORTS = 9600 };
-  struct Map { uint8_t proto; bool viaGw; uint16_t aport, eport; uint8_t peer[4]; uint16_t pport; uint32_t used; } map[N] = {};
-  uint32_t turn = 0;
+  struct Map { uint8_t proto; bool viaGw; uint16_t aport, eport; uint8_t peer[4]; uint16_t pport; uint32_t used, isn; bool begun; } map[N] = {};
+  uint32_t turn = 0;                          // start it at random: after a power cut the old ports must not come back
 
   Router(Send net, Send ami, uint32_t (*clock)()) : toNet(net), toAmiga(ami), now(clock) {}
 
@@ -110,17 +110,25 @@ struct Router {
     return t + 2;
   }
 
-  Map *find(int proto, uint16_t aport, const uint8_t *peer, uint16_t pport, bool viaGw) {
+  Map *find(int proto, uint16_t aport, const uint8_t *peer, uint16_t pport, bool viaGw, const uint8_t *tcp = nullptr) {
+    /* A restarted Amiga uses the same ports again. The far end may still have the old call open, so a new
+       call gets a new port. A SYN that is only sent again (same number, nothing else sent yet) keeps its port. */
+    bool syn = tcp && (tcp[13] & 0x12) == 2;
+    uint32_t isn = tcp ? (uint32_t)get(tcp + 4) << 16 | get(tcp + 6) : 0;
     Map *old = map;
     uint32_t t = now(), oldest = 0;
     for (Map &m : map) {
-      if (m.proto == proto && m.aport == aport && m.pport == pport && m.viaGw == viaGw && same(m.peer, peer)) { m.used = t; return &m; }
+      if (m.proto == proto && m.aport == aport && m.pport == pport && m.viaGw == viaGw && same(m.peer, peer)) {
+        if (syn && (m.begun || m.isn != isn)) { old = &m; break; }
+        if (!syn) m.begun = true;
+        m.used = t; return &m;
+      }
       uint32_t age = m.proto ? (t - m.used) * (m.proto == TCP ? 1 : 8) : 0xffffffff;     // short-lived ones go first
       if (age > oldest) { oldest = age; old = &m; }
     }
     int slot = old - map;
     turn++;
-    *old = Map{ (uint8_t)proto, viaGw, aport, (uint16_t)(FIRST + slot + N * (turn % (PORTS / N))), {}, pport, t };
+    *old = Map{ (uint8_t)proto, viaGw, aport, (uint16_t)(FIRST + slot + N * (turn % (PORTS / N))), {}, pport, t, isn, !syn };
     memcpy(old->peer, peer, 4);
     return old;
   }
@@ -169,7 +177,7 @@ struct Router {
     if (viaGw && pport != 53) return;                                   // we only pass on name lookups
     if (viaGw) change(p + 16, dns, 4, p + 10, pseudo);
     if (same(p + 16, me)) return;
-    Map *m = find(proto, get(port), p + 16, pport, viaGw);
+    Map *m = find(proto, get(port), p + 16, pport, viaGw, proto == TCP ? t : nullptr);
     change(p + 12, me, 4, p + 10, pseudo);
     changePort(port, m->eport, c);
     uint8_t ttl[2] = { (uint8_t)(p[8] - 1), p[9] };

@@ -155,6 +155,7 @@ void slipSetup() {                      // again every second: the Wi-Fi may hav
 }
 
 void slipStart() {
+  router.turn = rp2040.hwrand32();
   { LWIPMutex m; slipOut.clear(); slip = true; }
   slipIn.len = 0; slipIn.esc = slipIn.bad = false;
   slipSetup();
