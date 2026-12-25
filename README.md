@@ -165,3 +165,5 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
   and SLIP + address translation (NAT) on the Pico.
 - 2026-12-25: the real THEA1200 lost 129 of 8192 characters at 9600 baud, so speed is not the cause. The line test now
   shows the size of each gap. First command after power-up no longer fails.
+- 2026-12-25: **real THEA1200, line test: nothing lost** in all five ways, 9600 to 115200. The likely cure is that the Pico
+  now waits for room before writing (without DTR, TinyUSB overwrites waiting characters). One run so far.
