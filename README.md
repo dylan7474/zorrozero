@@ -128,7 +128,7 @@ Pico W:
 
 - On 2026-12-25 it restarted by itself twice on a laptop, 26 seconds apart. Cause not known, not seen since. If it happens again,
   look at "Last start" on the settings page before switching anything off.
-- Writing to the network drive is slow, about 2 KB a second (reading about 10). Cause not found.
+- The link is full at about 11 KB a second each way. At 230400 the emulated Amiga gains only 10 to 20 %, so it stays at 115200.
 
 Pi Zero (parked):
 
@@ -192,3 +192,6 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
 - 2026-12-25: **real THEA1200, network drive**: a folder on a Samba server, read, run from and written to.
 - 2026-12-25: settings page and black box. Tests: 15 for the web server (also with 15% of packets lost), 26 for the router, 21 on the real Pico.
 - 2026-12-25 18:15: **real THEA1200, by itself at power-on**: online, clock set, network drive on the Workbench, no windows left open.
+- 2026-12-25: **writing is 5 times faster** (2.0 to 11.3 KB a second). The emulator sends each character in its own USB packet, and the main loop
+  was slow: it set the light, which on a Pico W goes through the Wi-Fi chip, every time round. A drawer of 54 files, 976 KB, went to the network
+  drive in 138 seconds, all identical. `check_speed.py` watches this.

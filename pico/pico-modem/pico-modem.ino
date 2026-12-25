@@ -402,7 +402,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   if (had) o += "<form action=\"/forget\"" + form + "<tr><td><input type=submit value=\"Forget the drive\"></table></form>\n";
   o += "<h2>Wi-Fi</h2>\n<form action=\"/wifi\"" + form + box("Network", "ssid", ssid) + box("Password", "pass", "", true) + "<tr><td><td><input type=submit value=\"Change the Wi-Fi\"></table></form>\n";
   o += "<h2>Speed</h2>\n<form action=\"/speed\"" + form + "<tr><td>Most bits a second to the Amiga<td><select name=speed>";
-  for (int v : { 9600, 19200, 38400, 57600, 115200 }) o += "<option" + std::string((uint32_t)v == cps * 10 ? " selected" : "") + ">" + std::to_string(v);
+  for (int v : { 9600, 19200, 38400, 57600, 115200, 230400, 115200 }) o += "<option" + std::string((uint32_t)v == cps * 10 ? " selected" : "") + ">" + std::to_string(v);
   return o + "</select>\n<tr><td><td><input type=submit value=\"Change the speed\"></table></form>\n</body></html>\n";
 }
 void tryNewWifi() {
@@ -486,21 +486,28 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t retry = 0;
+  /* Keep this loop fast. The Amiga's characters come one to a USB packet, and the next packet waits until we have been
+     round. Asking for the Wi-Fi and setting the light both go through the Wi-Fi chip: doing that every time round held
+     the Amiga to 2000 characters a second. */
+  static uint32_t retry = 0, asked = 0;
+  static bool up = false;
+  static int light = -1;
+  if (millis() - asked > 100) { asked = millis(); up = WiFi.status() == WL_CONNECTED; }
   watchdog_hw->scratch[1] = upSeconds();
   if (slip) slipLoop();
   if (newWifi && millis() - newWifiAt > 3000) { tryNewWifi(); return; }
   if (slip) ;
   else if (Serial.available()) fromAmiga();
-  if (slip && WiFi.status() == WL_CONNECTED) ;
+  if (slip && up) ;
   else if (online) {
     if (net.available()) fromNet();
     else if (!net.connected()) { hangup(); say("NO CARRIER"); }
     if (plusses == 3 && millis() - lastRx >= GUARD) { online = false; plusses = 0; say("OK"); }
-  } else if (WiFi.status() != WL_CONNECTED && ssid.length() && !line.length() && millis() - retry > 30000) {
+  } else if (!up && ssid.length() && !line.length() && millis() - retry > 30000) {
     retry = millis();
     joinWifi(8000);
   }
   // light: on = in a call, off = no Wi-Fi, a short blink every 2 s = ready
-  digitalWrite(LED_BUILTIN, online || (slip && WiFi.status() == WL_CONNECTED) || (WiFi.status() == WL_CONNECTED && millis() % 2000 < 60));
+  int want = online || (slip && up) || (up && millis() % 2000 < 60);
+  if (want != light) digitalWrite(LED_BUILTIN, light = want);
 }
