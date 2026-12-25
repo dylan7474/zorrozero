@@ -20,7 +20,7 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
 (most D1 minis) or CP2102 (many ESP32 boards)**. A Pico W is CDC-ACM and has Wi-Fi: one board, one cable.
 
 - Program: `pico/pico-modem`. Built with arduino-pico 6.5.0:
-  `arduino-cli compile -b rp2040:rp2040:rpipicow:flash=2097152_65536 --output-dir out pico/pico-modem`
+  `arduino-cli compile -b rp2040:rp2040:rpipicow:flash=2097152_1048576 --output-dir out pico/pico-modem`
 - Load it: hold BOOTSEL while plugging it in, then copy the `.uf2` file to the drive that appears.
 - Set the Wi-Fi once from a terminal: `ATW"network,password"`. It is saved on the board, so clear it before giving it away.
 - `AT+PING"host"` sends four real pings. `AT+TEST=960,16` sends 8192 letters at that many characters a second in USB packets of that size, and
@@ -36,6 +36,13 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
   can only open one folder. Tests: `test/web-test.cpp` and `check_internet.py` (`BADWIFI=1` also tries a network that is not there).
 - `ATI` shows the same status in a terminal program: Wi-Fi, packets, how long it has run and why it last started.
 - Load a new version without touching the button: `pico/load.sh FILE.uf2`.
+- **Load a new version from the Amiga** (needs version 2 or later in the Pico; the first one goes in by USB from a PC, and takes over the
+  settings of version 1): `python3 pico/make-update.py out/pico-modem.ino.bin pico-modem.pup`, then `PicoUpdate pico-modem.pup` on the
+  Amiga (amiga-apps, folder `internet`). The Pico saves the file, checks it, and only then copies it over itself; if the power fails
+  meanwhile it starts the copy again. If the new program then fails to start three times, the last good one that came this way is put back. A
+  program that breaks before that check needs BOOTSEL and a PC. Only the Amiga's side can do this, never the Wi-Fi.
+  Tests: `test/update-test.cpp`, which can also play the Pico for PicoUpdate. `check_update.py` does a real update from a PC
+  (add `damage` or `short` to see it refused).
 - Light: short blink every 2 seconds = ready, on = in a call, off = no Wi-Fi.
 - Test: `python3 check_modem.py /dev/ttyACM0`. On THEA1200's stick: `stick/install.sh`, then choose
   Media Access > Programs > **Workbench + Modem** and open Dial.

@@ -22,8 +22,12 @@
 #include <lwip/etharp.h>
 #include <lwip_wrap.h>
 #include <hardware/watchdog.h>
+#include <PicoOTA.h>
 #include "router.h"
 #include "web.h"
+#include "update.h"
+const char VERSION[] = "5, built " __DATE__ " " __TIME__;
+String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
 const uint32_t GUARD = 1000;            // silence needed around +++
@@ -313,10 +317,72 @@ void command(String s) {
   else if (up.startsWith("I"))
     say("ZorroZero Pico modem\r\nWi-Fi: " + (WiFi.status() == WL_CONNECTED ? "connected, " + WiFi.localIP().toString() : String("not connected")) + "\r\nSpeed: " + String(cps * 10)
         + "\r\nPackets: " + String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused"
-        + "\r\nRunning: " + span(upSeconds()) + "\r\nLast start: " + started);
+        + "\r\nRunning: " + span(upSeconds()) + "\r\nLast start: " + started + "\r\nProgram: " + VERSION + updateNews);
   if (up.indexOf("E0") >= 0) echo = false;
   else if (up.indexOf("E1") >= 0) echo = true;
   say("OK");                            // unknown settings are accepted: terminals send long start strings
+}
+
+/* ---- a new program over the cable ----
+   /new.gz = arrived now, /good.gz = the last one that proved itself, /trial = how often the new one was started without
+   proving itself. After three such starts the good one is put back. It has proved itself when the Amiga has talked to
+   it, or after a minute. The core's own small loader does the copying, and starts again if the power fails meanwhile. */
+bool storeClear() { LittleFS.remove("/new.gz"); File f = LittleFS.open("/new.gz", "w"); bool ok = f; f.close(); return ok; }
+bool storeAdd(const uint8_t *d, size_t n) { File f = LittleFS.open("/new.gz", "a"); bool ok = f && f.write(d, n) == n; f.close(); return ok; }
+size_t storeRead(uint32_t at, uint8_t *d, size_t n) { File f = LittleFS.open("/new.gz", "r"); if (!f || !f.seek(at)) return 0; size_t g = f.read(d, n); f.close(); return g; }
+NewProgram update({ storeClear, storeAdd, storeRead });
+bool onTrial = false;
+uint32_t restartAt = 0;
+bool writeSmall(const char *name, const String &t) { File f = LittleFS.open(name, "w"); bool ok = f && f.print(t) == t.length(); f.close(); return ok; }
+bool install(const char *file) {
+  picoOTA.begin();
+  return picoOTA.addFile(file) && picoOTA.commit();
+}
+void checkTrial() {                       // first thing at every start
+  File f = LittleFS.open("/trial", "r");
+  if (!f) return;
+  int n = f.readStringUntil('\n').toInt(); f.close();
+  if (n >= 3) {
+    LittleFS.remove("/trial"); LittleFS.remove("/new.gz");
+    if (LittleFS.exists("/good.gz") && writeSmall("/back", "1") && install("/good.gz")) rp2040.reboot();
+    return;
+  }
+  onTrial = writeSmall("/trial", String(n + 1) + "\n");
+}
+void provedGood() {
+  onTrial = false;
+  if (LittleFS.exists("/new.gz")) LittleFS.rename("/new.gz", "/good.gz");
+  LittleFS.remove("/trial");
+}
+std::string updatePage(const std::string &path, const std::string &body) {
+  const std::string top = "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n";
+  if (path == "/update/version") return top + "OK " + VERSION + "\n";
+  if (restartAt && path != "/update/end") return top + "NO it is restarting\n";
+  if (path == "/update/begin") {
+    if (onTrial) provedGood();            // being asked for this proves it. Later, it would take the half-sent file for the good one
+    return top + update.begin(body);
+  }
+  if (path.compare(0, 13, "/update/data/") == 0) return top + update.data(path.substr(13), body);
+  if (path == "/update/end") {
+    if (restartAt) return top + "OK restarting\n";       // asked twice: the answer got lost
+    std::string e = update.check();
+    if (!e.empty()) return top + e;
+    if (!writeSmall("/trial", "0\n") || !install("/new.gz")) { LittleFS.remove("/trial"); return top + "NO it could not be installed\n"; }
+    restartAt = millis() | 1;
+    return top + "OK restarting\n";
+  }
+  return "HTTP/1.0 404 Not found\r\n\r\n";
+}
+/* Version 1 had a file system of 64 KB, at the end of what is ours now. Its files are taken over, once. */
+void fromVersion1() {
+  if (LittleFS.exists("/wifi")) return;
+  FS old = FS(FSImplPtr(new littlefs_impl::LittleFSImpl((uint8_t *)0x101EF000, 0x10000, 256, 4096, 16)));
+  LittleFSConfig c; c.setAutoFormat(false); old.setConfig(c);
+  if (!old.begin()) return;
+  const char *name[] = { "/wifi", "/share", "/speed" }; String text[3];
+  for (int i = 0; i < 3; i++) { File f = old.open(name[i], "r"); if (f) { text[i] = f.readString(); f.close(); } }
+  old.end();                              // all read before anything is written: the new files may land on the old ones
+  for (int i = 1; i < 4; i++) if (text[i % 3].length()) writeSmall(name[i % 3], text[i % 3]);       // the Wi-Fi last: it marks the end
 }
 
 /* ---- the settings page: http://10.77.0.1 on the Amiga ---- */
@@ -381,6 +447,7 @@ std::string page(const std::string &method, const std::string &path, const std::
     if (!loadShare(s)) return "HTTP/1.0 404 None\r\n\r\n";
     return std::string("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n") + (s.server + "/" + s.share + "\n" + s.volume + "\n" + s.user + "\n" + s.hash + "\n" + (s.write ? "write" : "read") + "\n").c_str();
   }
+  if (path.compare(0, 8, "/update/") == 0) return Web::field(head, "X-Update:") == "1" ? updatePage(path, body) : "HTTP/1.0 403 No\r\n\r\n";
   std::string news;
   if (method == "POST") {
     news = formValue(body, "token") == token ? changeSettings(path, body) : "That page was too old. Try again from here.";
@@ -393,7 +460,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   if (!news.empty()) o += "<p><b>" + html(news) + "</b>\n<p><a href=\"/\">Back to the settings</a><hr>\n";
   o += "<table>\n<tr><td>Wi-Fi<td>" + (on ? webText("connected to " + ssid + ", address " + WiFi.localIP().toString()) : std::string("<b>not connected</b>"));
   if (wifiNews.length()) o += "\n<tr><td>Last change<td>" + webText(wifiNews);
-  o += webText2("Running for", span(upSeconds())) + webText2("Last start", started)
+  o += webText2("Running for", span(upSeconds())) + webText2("Last start", started) + webText2("Program", VERSION + updateNews)
      + webText2("Packets", String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused");
   o += "</table>\n<h2>Network drive</h2>\n<p>" + std::string(had ? "Saved. Leave the password empty to keep it." : "Nothing is saved yet.")
      + "\n<form action=\"/share\"" + form + box("Server", "server", s.server) + box("Share", "share", s.share) + box("Name on Workbench", "volume", s.volume)
@@ -478,6 +545,9 @@ void setup() {
   Serial.begin(115200);
   Serial.ignoreFlowControl(true);       // some emulators never raise DTR
   LittleFS.begin();
+  checkTrial();
+  if (LittleFS.exists("/back")) updateNews = " (a newer one did not work, so this one was put back)";
+  fromVersion1();
   loadWifi();
   File f = LittleFS.open("/speed", "r");
   if (f) { long v = f.readStringUntil('\n').toInt(); if (v >= 30 && v <= 11520) cps = v; f.close(); }
@@ -495,6 +565,8 @@ void loop() {
   if (millis() - asked > 100) { asked = millis(); up = WiFi.status() == WL_CONNECTED; }
   watchdog_hw->scratch[1] = upSeconds();
   if (slip) slipLoop();
+  if (onTrial && ((slip && router.out > 5) || upSeconds() > 60)) provedGood();
+  if (restartAt && millis() - restartAt > 2500) { LittleFS.remove("/back"); LittleFS.end(); rp2040.reboot(); }
   if (newWifi && millis() - newWifiAt > 3000) { tryNewWifi(); return; }
   if (slip) ;
   else if (Serial.available()) fromAmiga();
