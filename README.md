@@ -3,7 +3,7 @@
 A Raspberry Pi Zero 2 W as an expansion card for an Amiga: Wi-Fi, a modem and a Linux
 computer. Named after Zorro, the Amiga's expansion bus, and the Zero.
 
-**State: tested in a virtual machine and in Amiberry. Not yet run on a real Pi or a real Amiga.**
+**State: the Pico W modem WORKS on a real THEA1200 (2026-12-25), with its original software. The Pi Zero version is parked and not yet run on a real Pi.**
 
 | Amiga | How it connects | What it gets |
 |---|---|---|
@@ -152,4 +152,6 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
   includes a real connection to the internet) and all 13 USB checks PASS.
 - 2026-12-25: D1 mini with Zimodem: 8 checks PASS (restart, dialling out, 8 KB each way identical). Workbench 3.1 in Amiberry
   called telehack.com through it with `dial`: typing, hang up, quit PASS.
-- 2026-12-25: Pico W modem: 7 checks PASS, and Workbench in Amiberry with the new menu entry called telehack.com through it. Real THEA1200 next.
+- 2026-12-25: Pico W modem: 7 checks PASS, and Workbench in Amiberry with the new menu entry called telehack.com through it.
+- 2026-12-25 14:46: **real THEA1200**: Workbench + Modem, Dial, telehack.com all work through the Pico W.
+  A few characters were lost once ("on Friday," arrived as "o,"), so fix that before file transfers.
