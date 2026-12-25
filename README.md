@@ -190,5 +190,5 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
 - 2026-12-25: **every new connection now gets a fresh port**. An Amiga that was switched off mid-call and came back used the
   same port numbers, and could stall on the far end's old call. Tested by cutting the Amiga off twice in the middle of a copy.
 - 2026-12-25: **real THEA1200, network drive**: a folder on a Samba server, read, run from and written to.
-- 2026-12-25: settings page and black box. Tests: 15 for the web server (also with 15% of packets lost), 26 for the router, 19 on the real Pico.
+- 2026-12-25: settings page and black box. Tests: 15 for the web server (also with 15% of packets lost), 26 for the router, 21 on the real Pico.
 - 2026-12-25 18:15: **real THEA1200, by itself at power-on**: online, clock set, network drive on the Workbench, no windows left open.
