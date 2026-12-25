@@ -5,12 +5,14 @@
      ATDT"host:port"         call a bulletin board or telnet service (quotes optional, port 23 if left out)
      ATD"host:port"          the same with nothing changed in the data
      +++ (wait) ATH          hang up        ATO  back to the call
+     AT+PING"host"           four pings, with times
+     AT+SPEED=960            most characters a second sent to the Amiga (960 = 9600 baud), remembered
+     AT+TEST=960             sends 8192 letters between < and > at that speed, to count what arrives
      ATI  about              ATE0 / ATE1  echo off / on        ATZ  reset
 
    Core: earlephilhower/arduino-pico, board rpipicow, with a small file system for the Wi-Fi details. */
 #include <WiFi.h>
 #include <LittleFS.h>
-#include <tusb.h>
 
 const uint32_t GUARD = 1000;            // silence needed around +++
 enum { IAC = 255, DONT = 254, DO = 253, WONT = 252, WILL = 251, SB = 250, SE = 240 };
@@ -24,18 +26,16 @@ int tState = 0, tCmd = 0;               // telnet decoder
 bool tActive = false;
 uint32_t answered[4][8];                // each telnet request is answered once, so two ends cannot loop
 
-/* ---- to the Amiga, no faster than the speed it asked for ---- */
+/* ---- to the Amiga ----
+   THEA1200's emulator opens the port at 115200 whatever the Amiga program chose, and characters
+   were lost when we sent that fast. So the speed is set here instead. */
+uint32_t cps = 960;
 uint32_t paceAt = 0;
-uint32_t speed() {
-  cdc_line_coding_t c;
-  tud_cdc_get_line_coding(&c);
-  return c.bit_rate < 300 ? 9600 : c.bit_rate;
-}
 void put(const uint8_t *d, size_t n) {
   while (n) {
     size_t c = n > 16 ? 16 : n;
     while ((int32_t)(micros() - paceAt) < 0) yield();
-    paceAt = micros() + c * 10000000ULL / speed();
+    paceAt = micros() + c * 1000000ULL / cps;
     size_t sent = 0;                    // the Amiga may be busy: wait for it up to 5 seconds
     for (uint32_t t = millis(); sent < c && millis() - t < 5000;) sent += Serial.write(d + sent, c - sent);
     d += c; n -= c;
@@ -67,7 +67,7 @@ void hangup() { net.stop(); online = false; }
 
 void connected() {
   plusses = 0; lastRx = millis(); online = true;
-  say("CONNECT " + String(speed()));
+  say("CONNECT " + String(cps * 10));
 }
 
 String unquote(String s) {
@@ -95,6 +95,57 @@ void dial(String to, bool isTelnet) {
   connected();
 }
 
+/* ---- extras ---- */
+/* The library says it found the name even when it did not, and gives 255.255.255.255 */
+bool find(const String &host, IPAddress &ip) {
+  return WiFi.hostByName(host.c_str(), ip, 8000) && ip != IPAddress(255, 255, 255, 255) && ip != IPAddress(0, 0, 0, 0);
+}
+
+void ping(String host) {
+  host = unquote(host);
+  if (WiFi.status() != WL_CONNECTED) joinWifi(15000);
+  IPAddress ip;
+  if (!host.length() || WiFi.status() != WL_CONNECTED || !find(host, ip)) { say("Cannot find " + host); say("ERROR"); return; }
+  put("\r\nPinging " + host + " (" + ip.toString() + ")\r\n");
+  int good = 0, total = 0;
+  WiFi.setTimeout(2000);
+  for (int i = 1; i <= 4; i++) {
+    uint32_t t = millis();
+    int ttl = WiFi.ping(ip);                      /* gives the TTL, not the time, so time it here */
+    int ms = millis() - t;
+    if (ttl > 0) { good++; total += ms; put("  " + String(i) + ": " + String(ms) + " ms\r\n"); }
+    else put("  " + String(i) + ": no answer\r\n");
+    while (i < 4 && millis() - t < 700) delay(5);
+  }
+  WiFi.setTimeout(15000);
+  put("  " + String(good) + " of 4 answered" + (good ? ", average " + String(total / good) + " ms" : String("")));
+  say("OK");
+}
+
+void test(uint32_t at) {
+  uint32_t was = cps;
+  cps = at;
+  put("\r\n<");
+  for (int i = 0; i < 128; i++) {
+    char l[67];
+    for (int k = 0; k < 64; k++) l[k] = 'A' + (i + k) % 26;
+    l[64] = '\r'; l[65] = '\n'; l[66] = 0;
+    put((uint8_t *)l, 66);
+  }
+  put(">");
+  cps = was;
+  say("OK");
+}
+
+bool setSpeed(uint32_t v) {
+  if (v < 30 || v > 11520) return false;
+  cps = v;
+  File f = LittleFS.open("/speed", "w");
+  bool ok = f && f.print(String(v) + "\n") > 0;
+  f.close();
+  return ok;
+}
+
 /* ---- commands ---- */
 void command(String s) {
   s.trim();
@@ -107,6 +158,13 @@ void command(String s) {
     dial(s.substring(t ? 2 : 1), up.startsWith("DT"));
     return;
   }
+  if (up.startsWith("+PING")) { ping(s.substring(5)); return; }
+  if (up.startsWith("+TEST=")) {
+    long v = s.substring(6).toInt();
+    if (v < 30 || v > 11520) say("ERROR"); else test(v);
+    return;
+  }
+  if (up.startsWith("+SPEED=")) { say(setSpeed(s.substring(7).toInt()) ? "OK" : "ERROR"); return; }
   if (up.startsWith("W\"")) {
     String v = unquote(s.substring(1));
     int comma = v.indexOf(',');
@@ -126,7 +184,7 @@ void command(String s) {
   if (up.startsWith("H")) hangup();
   else if (up.startsWith("Z")) { hangup(); echo = true; }
   else if (up.startsWith("I"))
-    say("ZorroZero Pico modem\r\nWi-Fi: " + (WiFi.status() == WL_CONNECTED ? "connected, " + WiFi.localIP().toString() : String("not connected")));
+    say("ZorroZero Pico modem\r\nWi-Fi: " + (WiFi.status() == WL_CONNECTED ? "connected, " + WiFi.localIP().toString() : String("not connected")) + "\r\nSpeed: " + String(cps * 10));
   if (up.indexOf("E0") >= 0) echo = false;
   else if (up.indexOf("E1") >= 0) echo = true;
   say("OK");                            // unknown settings are accepted: terminals send long start strings
@@ -195,6 +253,8 @@ void setup() {
   Serial.ignoreFlowControl(true);       // some emulators never raise DTR
   LittleFS.begin();
   loadWifi();
+  File f = LittleFS.open("/speed", "r");
+  if (f) { long v = f.readStringUntil('\n').toInt(); if (v >= 30 && v <= 11520) cps = v; f.close(); }
   joinWifi(15000);
   say("ZorroZero Pico modem");
   say("READY");

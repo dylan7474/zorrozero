@@ -23,6 +23,10 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
   `arduino-cli compile -b rp2040:rp2040:rpipicow:flash=2097152_65536 --output-dir out pico/pico-modem`
 - Load it: hold BOOTSEL while plugging it in, then copy the `.uf2` file to the drive that appears.
 - Set the Wi-Fi once from a terminal: `ATW"network,password"`. It is saved on the board, so clear it before giving it away.
+- `AT+PING"host"` sends four real pings. `AT+TEST=960` sends 8192 letters at that many characters a second, and
+  `AT+SPEED=960` sets the everyday speed (saved). Dial's menu uses all three. The speed is set here because the
+  A1200's emulator opens the port at 115200 whatever the Amiga program asked for.
+- Load a new version without touching the button: `pico/load.sh FILE.uf2`.
 - Light: short blink every 2 seconds = ready, on = in a call, off = no Wi-Fi.
 - Test: `python3 check_modem.py /dev/ttyACM0`. On THEA1200's stick: `stick/install.sh`, then choose
   Media Access > Programs > **Workbench + Modem** and open Dial.
@@ -155,3 +159,7 @@ Set `BRIDGE_TEST_VM=1` for `pi/install.sh` there. dummy_hcd must be loaded at bo
 - 2026-12-25: Pico W modem: 7 checks PASS, and Workbench in Amiberry with the new menu entry called telehack.com through it.
 - 2026-12-25 14:46: **real THEA1200**: Workbench + Modem, Dial, telehack.com all work through the Pico W.
   A few characters were lost once ("on Friday," arrived as "o,"), so fix that before file transfers.
+- 2026-12-25: ping, line test and speed setting added. Nothing lost up to 115200 on the laptop and in Amiberry.
+  The cause of the loss on the real machine is NOT proven: run Dial > Test the line there.
+- Next goal: a real IP stack on the Amiga. Plan: AmiTCP 3.0b2 (GNU, Aminet comm/net) with its own rhslip.device,
+  and SLIP + address translation (NAT) on the Pico.
