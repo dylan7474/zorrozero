@@ -23,10 +23,13 @@
 #include <lwip_wrap.h>
 #include <hardware/watchdog.h>
 #include <PicoOTA.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include "router.h"
 #include "web.h"
 #include "update.h"
-const char VERSION[] = "5, built " __DATE__ " " __TIME__;
+#include "release.h"
+const char VERSION[] = "6, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -354,11 +357,19 @@ void provedGood() {
   if (LittleFS.exists("/new.gz")) LittleFS.rename("/new.gz", "/good.gz");
   LittleFS.remove("/trial");
 }
+bool startNew() {
+  if (!writeSmall("/trial", "0\n") || !install("/new.gz")) { LittleFS.remove("/trial"); return false; }
+  restartAt = millis() | 1;
+  return true;
+}
+enum { HUB_IDLE, HUB_CHECK, HUB_GET };
+int hubJob = HUB_IDLE;                    // done from loop(), after the page has gone out
 std::string updatePage(const std::string &path, const std::string &body) {
   const std::string top = "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n";
   if (path == "/update/version") return top + "OK " + VERSION + "\n";
   if (restartAt && path != "/update/end") return top + "NO it is restarting\n";
   if (path == "/update/begin") {
+    if (hubJob) return top + "NO it is busy with GitHub\n";
     if (onTrial) provedGood();            // being asked for this proves it. Later, it would take the half-sent file for the good one
     return top + update.begin(body);
   }
@@ -367,9 +378,7 @@ std::string updatePage(const std::string &path, const std::string &body) {
     if (restartAt) return top + "OK restarting\n";       // asked twice: the answer got lost
     std::string e = update.check();
     if (!e.empty()) return top + e;
-    if (!writeSmall("/trial", "0\n") || !install("/new.gz")) { LittleFS.remove("/trial"); return top + "NO it could not be installed\n"; }
-    restartAt = millis() | 1;
-    return top + "OK restarting\n";
+    return top + (startNew() ? "OK restarting\n" : "NO it could not be installed\n");
   }
   return "HTTP/1.0 404 Not found\r\n\r\n";
 }
@@ -383,6 +392,80 @@ void fromVersion1() {
   for (int i = 0; i < 3; i++) { File f = old.open(name[i], "r"); if (f) { text[i] = f.readString(); f.close(); } }
   old.end();                              // all read before anything is written: the new files may land on the old ones
   for (int i = 1; i < 4; i++) if (text[i % 3].length()) writeSmall(name[i % 3], text[i % 3]);       // the Wi-Fi last: it marks the end
+}
+
+/* ---- a new program from GitHub: only when asked for, and only with our signature on it (release.h) ----
+   The signature is what we trust, so the certificates of the servers are not checked: they change, and need the date. */
+const char HUB[] = "https://github.com/dylan7474/zorrozero/releases/latest/download/";
+const char SIGNER[] = R"(-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjbQBqM+/xQHj6wu0TAEH
+KbCwUYs3Fm6xcJZJ7GM6spyr4Pd15N8BLL1UXXW1p1VUJGdy0PjXUjZsMLaTyKlu
+UtY45BsA3ATGbRRor9VZjd5CCJJ8by5bpU+2vwaITs7EUxRnCqFUso/4D2WsNeFS
+su1X9BIzZ+1bDuO5obwk8D5rGfNEYXhbycSpTHiIgwI4L5u0Va3P2GGKfglB/I4+
++igqfS9lVvq1rpCGNwc8WLBUDi/1V0CSfRXGDskikLx/HwwM44V6MFKI/bWmsvZS
+8HkNPX3UwCvlfygvmvoa+IqOk7OpyOkoiVzY2vFaSDdVI6un43GbuZkNiIBEpczR
+VwIDAQAB
+-----END PUBLIC KEY-----
+)";
+String hubNews;
+Release offer;
+uint32_t hubAt = 0, hubGot = 0;
+void hubStart(int job) { hubJob = job; hubAt = millis(); hubGot = 0; hubNews = ""; }
+String fetch(const char *name, uint32_t most, std::function<bool(const uint8_t *, size_t)> take) {
+  static uint8_t b[1024];
+  if (WiFi.status() != WL_CONNECTED) return "The Pico is not on the Wi-Fi.";
+  if (rp2040.getFreeHeap() < 60000) return "There is too little memory free. Restart the Pico and try again.";
+  WiFiClientSecure tls; HTTPClient http;
+  tls.setInsecure(); tls.setTimeout(15000);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS); http.setTimeout(15000); http.setReuse(false); http.setUserAgent("zorrozero-pico");
+  if (!http.begin(tls, String(HUB) + name)) return "GitHub could not be reached.";
+  int code = http.GET();
+  if (code == 404) { http.end(); return "There is no release for this Pico on GitHub yet."; }
+  if (code != 200) { http.end(); return "GitHub did not answer as it should (" + String(code) + ")."; }
+  int all = http.getSize();
+  if (all <= 0 || (uint32_t)all > most) { http.end(); return "The file on GitHub has the wrong size."; }
+  WiFiClient *in = http.getStreamPtr();
+  uint32_t got = 0, last = millis(); bool ok = true;
+  while (ok && got < (uint32_t)all && millis() - last < 20000) {
+    int n = in->available() ? in->read(b, min(sizeof b, (size_t)(all - got))) : 0;
+    if (n > 0) { got += n; last = millis(); ok = take(b, n); }
+    else if (!in->connected() && !in->available()) break;
+    if (slip) slipLoop(); else delay(1);  // the Amiga goes on working
+  }
+  http.end();
+  return !ok ? "It could not be saved." : got < (uint32_t)all ? "The connection to GitHub stopped half way. Try again." : "";
+}
+bool signedByUs(const Release &r) {
+  BearSSL::PublicKey key(SIGNER); BearSSL::HashSHA256 h; BearSSL::SigningVerifier v(&key);
+  h.begin(); h.add(r.line.data(), r.line.size()); h.end();
+  return key.isRSA() && v.verify(&h, r.sig.data(), r.sig.size());
+}
+String hubCheck() {
+  std::string t; Release r; offer = Release();
+  String e = fetch("latest.txt", 1000, [&](const uint8_t *d, size_t n) { t.append((const char *)d, n); return true; });
+  if (e.length()) return e;
+  if (!r.read(t)) return "The release on GitHub is not one this Pico understands.";
+  if (!signedByUs(r)) return "The release on GitHub does not have the right signature, so it is not used.";
+  if (r.version <= atoi(VERSION)) return "This is the newest version.";
+  offer = r;
+  return "Version " + String(r.version) + " is ready to install.";
+}
+String hubGet() {
+  if (!offer.version) return "Check for updates first.";
+  if (onTrial) provedGood();
+  Intake into(update, offer.size); BearSSL::HashSHA256 h; h.begin();
+  String e = fetch("pico-modem.pup", offer.size, [&](const uint8_t *d, size_t n) { h.add(d, n); hubGot += n; return into.add(d, n); });
+  h.end();
+  if (e.length()) return into.bad.empty() ? e : "Not installed: " + String(into.bad.c_str() + 3);
+  if (memcmp(h.hash(), offer.sha.data(), 32)) return "Not installed: the file is not the one that was signed. Check again.";
+  std::string bad = into.end();
+  if (!bad.empty()) return "Not installed: " + String(bad.c_str() + 3);
+  int v = offer.version; offer = Release();
+  return startNew() ? "Version " + String(v) + " is being installed. Wait a minute, then switch the Amiga off and on." : String("It could not be installed.");
+}
+void hubWork() {
+  hubNews = hubJob == HUB_CHECK ? hubCheck() : hubGet();
+  hubJob = HUB_IDLE;
 }
 
 /* ---- the settings page: http://10.77.0.1 on the Amiga ---- */
@@ -435,6 +518,12 @@ std::string changeSettings(const std::string &path, const std::string &body) {
       ? "Saved. Now open Phobos drive, in the Internet drawer." : "It could not be saved.";
   }
   if (path == "/forget") { LittleFS.remove("/share"); return LittleFS.exists("/share") ? "It could not be removed." : "The network drive is forgotten."; }
+  if (path == "/hub/check" || path == "/hub/install") {
+    if (hubJob || restartAt) return "It is busy with that already.";
+    if (path == "/hub/install" && !offer.version) return "Check for updates first.";
+    hubStart(path == "/hub/check" ? HUB_CHECK : HUB_GET);
+    return path == "/hub/check" ? "Asking GitHub. This page looks again by itself." : "Fetching the new version. This page looks again by itself. Leave the Amiga and the Pico on.";
+  }
   if (path == "/speed") return setSpeed(v("speed").toInt() / 10) ? "Speed changed." : "That speed cannot be used.";
   return "";
 }
@@ -456,7 +545,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   bool on = WiFi.status() == WL_CONNECTED, had = loadShare(s);
   if (!had) { s = Share(); s.server = "192.168.50.2"; s.share = "Amiga"; s.volume = "Phobos"; s.user = "amiga"; }
   const std::string form = " method=post><input type=hidden name=token value=" + token + "><table>\n";
-  std::string o = top + "<html><head><title>Pico settings</title></head><body><h1>Pico settings</h1>\n";
+  std::string o = top + "<html><head><title>Pico settings</title>" + std::string(hubJob ? "<meta http-equiv=refresh content=\"8; url=/\">" : "") + "</head><body><h1>Pico settings</h1>\n";
   if (!news.empty()) o += "<p><b>" + html(news) + "</b>\n<p><a href=\"/\">Back to the settings</a><hr>\n";
   o += "<table>\n<tr><td>Wi-Fi<td>" + (on ? webText("connected to " + ssid + ", address " + WiFi.localIP().toString()) : std::string("<b>not connected</b>"));
   if (wifiNews.length()) o += "\n<tr><td>Last change<td>" + webText(wifiNews);
@@ -470,7 +559,14 @@ std::string page(const std::string &method, const std::string &path, const std::
   o += "<h2>Wi-Fi</h2>\n<form action=\"/wifi\"" + form + box("Network", "ssid", ssid) + box("Password", "pass", "", true) + "<tr><td><td><input type=submit value=\"Change the Wi-Fi\"></table></form>\n";
   o += "<h2>Speed</h2>\n<form action=\"/speed\"" + form + "<tr><td>Most bits a second to the Amiga<td><select name=speed>";
   for (int v : { 9600, 19200, 38400, 57600, 115200, 230400, 115200 }) o += "<option" + std::string((uint32_t)v == cps * 10 ? " selected" : "") + ">" + std::to_string(v);
-  return o + "</select>\n<tr><td><td><input type=submit value=\"Change the speed\"></table></form>\n</body></html>\n";
+  o += "</select>\n<tr><td><td><input type=submit value=\"Change the speed\"></table></form>\n<h2>Updates</h2>\n<p>";
+  if (hubJob == HUB_GET && hubGot) o += "Fetching: " + std::to_string(hubGot / 1024) + " of " + std::to_string(offer.size / 1024) + " KB";
+  else o += hubJob ? "Asking GitHub..." : hubNews.length() ? webText(hubNews) : "New versions of the Pico's program are on GitHub.";
+  if (!hubJob && !restartAt) {
+    if (offer.version) o += "\n<form action=\"/hub/install\"" + form + "<tr><td><input type=submit value=\"Install version " + std::to_string(offer.version) + "\"></table></form>";
+    o += "\n<form action=\"/hub/check\"" + form + "<tr><td><input type=submit value=\"Check for updates\"></table></form>";
+  }
+  return o + "\n</body></html>\n";
 }
 void tryNewWifi() {
   newWifi = false;
@@ -567,6 +663,7 @@ void loop() {
   if (slip) slipLoop();
   if (onTrial && ((slip && router.out > 5) || upSeconds() > 60)) provedGood();
   if (restartAt && millis() - restartAt > 2500) { LittleFS.remove("/back"); LittleFS.end(); rp2040.reboot(); }
+  if (hubJob && millis() - hubAt > 3000) { hubWork(); return; }
   if (newWifi && millis() - newWifiAt > 3000) { tryNewWifi(); return; }
   if (slip) ;
   else if (Serial.available()) fromAmiga();

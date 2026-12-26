@@ -54,6 +54,11 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
   program that breaks before that check needs BOOTSEL and a PC. Only the Amiga's side can do this, never the Wi-Fi.
   Tests: `test/update-test.cpp`, which can also play the Pico for PicoUpdate. `check_update.py` does a real update from a PC
   (add `damage` or `short` to see it refused).
+- **Updates from GitHub** (version 6 and later): the settings page has a button "Check for updates". It fetches `latest.txt` from the newest release, which
+  is signed; the Pico takes a program only if the signature fits `pico/release-key.pub` and the file fits the signature (`pico/pico-modem/release.h`), and
+  then installs it in the same way as one from the cable. Nothing is fetched unless you press the button. To make a release: raise `VERSION`, build, then
+  `python3 pico/make-release.py 6 out/pico-modem.ino.bin release`, and put `pico-modem.pup`, `latest.txt` and the `.uf2` in a GitHub release. For your
+  own version make your own key and change the address and the key in `pico-modem.ino`. Tests: `test/release-test.cpp`.
 - Light: short blink every 2 seconds = ready, on = in a call, off = no Wi-Fi.
 - Test: `python3 check_modem.py /dev/ttyACM0`. On THEA1200's stick: `stick/install.sh`, then choose
   Media Access > Programs > **Workbench + Modem** and open Dial.
