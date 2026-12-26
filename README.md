@@ -59,6 +59,10 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
   then installs it in the same way as one from the cable. Nothing is fetched unless you press the button. To make a release: raise `VERSION`, build, then
   `python3 pico/make-release.py 6 out/pico-modem.ino.bin release`, and put `pico-modem.pup`, `latest.txt` and the `.uf2` in a GitHub release. For your
   own version make your own key and change the address and the key in `pico-modem.ino`. Tests: `test/release-test.cpp`.
+- **Secure websites for an old browser** (version 7 and later): give the browser `10.77.0.1`, port 80, as its HTTP proxy and type addresses with `http://`. The Pico
+  fetches the page over https, leaves out scripts and styles, and turns the links into http ones (`pico/pico-modem/relay.h`, `slim.h`). For AWeb it also turns
+  PNG pictures into GIF, because AWeb's own PNG part needs a maths chip (`pngif.h`). **The certificates are not checked, and the cable side is not secret: for
+  reading, not for banking or passwords.** Some sites refuse old browsers. Tests: `test/relay-test.cpp`, `test/pngif-test.cpp`, `test/web-test.cpp`.
 - Light: short blink every 2 seconds = ready, on = in a call, off = no Wi-Fi.
 - Test: `python3 check_modem.py /dev/ttyACM0`. On THEA1200's stick: `stick/install.sh`, then choose
   Media Access > Programs > **Workbench + Modem** and open Dial.

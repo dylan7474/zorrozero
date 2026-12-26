@@ -11,7 +11,7 @@ struct Web {
   typedef void (*Send)(uint8_t *packet, int len);
   typedef std::string (*Page)(const std::string &method, const std::string &path, const std::string &head, const std::string &body);
   Send toAmiga; Page page; uint32_t (*now)(); uint32_t (*random)();
-  enum { FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16, N = 4, MSS = 960, FLIGHT = 4, LIMIT = 4096 };
+  enum { FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16, N = 10, MSS = 960, FLIGHT = 4, LIMIT = 4096, ROOM = 6000 };
   struct Conn {
     bool used = false, open = false, answered = false, theirFin = false;
     uint16_t port = 0, mss = 536, wnd = 0;
@@ -19,7 +19,13 @@ struct Web {
     uint32_t isn = 0, una = 0, nxt = 0, rcv = 0, sentAt = 0, seen = 0;    // una, nxt: places in the answer
     int tries = 0;
     std::string in, out;
+    uint32_t base = 0, id = 0;                  // out starts at this place in the answer; what has arrived is thrown away
+    bool more = false;                          // the relay is still adding to it
+    uint32_t end() const { return base + out.size(); }
   } conn[N];
+  uint32_t ids = 0;
+  /* Set by the relay (relay.h): takes a request for another website. false = it cannot */
+  bool (*other)(uint32_t id, const std::string &method, const std::string &url, const std::string &head, const std::string &body) = nullptr;
 
   Web(Send s, Page p, uint32_t (*clock)(), uint32_t (*rnd)()) : toAmiga(s), page(p), now(clock), random(rnd) {}
 
@@ -54,17 +60,26 @@ struct Web {
   /* The answer, and one more number for the goodbye. `force` sends one piece even if the window is shut. */
   void push(Conn &c, bool force = false) {
     if (!c.answered) return;
-    uint32_t end = c.out.size();
-    while (c.nxt <= end) {
+    uint32_t end = c.end();
+    while (c.nxt < end || (c.nxt == end && !c.more)) {
       int n = end - c.nxt < c.mss ? end - c.nxt : c.mss;
+      if (c.more && n < c.mss && c.nxt != c.una) return;                   // wait for a full piece while others are on their way
       uint32_t flying = c.nxt - c.una;
       if (!force && (flying + n > c.wnd || flying >= (uint32_t)FLIGHT * c.mss)) return;
       force = false;
-      bool last = c.nxt + n == end;
-      send(c.me, c.peer, c.port, c.isn + 1 + c.nxt, c.rcv, ACK | PSH | (last ? FIN : 0), c.out.data() + c.nxt, n);
+      bool last = c.nxt + n == end && !c.more;
+      send(c.me, c.peer, c.port, c.isn + 1 + c.nxt, c.rcv, ACK | PSH | (last ? FIN : 0), c.out.data() + (c.nxt - c.base), n);
       c.nxt += n + last; c.sentAt = now();
     }
   }
+
+  /* ---- for the relay: an answer that comes in pieces ---- */
+  Conn *byId(uint32_t id) { for (Conn &c : conn) if (c.used && c.id == id) return &c; return nullptr; }
+  int room(uint32_t id) { Conn *c = byId(id); return !c ? -1 : c->out.size() >= ROOM ? 0 : ROOM - (int)c->out.size(); }    // -1 = the Amiga hung up
+  void feed(uint32_t id, const std::string &d) { Conn *c = byId(id); if (c && c->more && !d.empty()) { if (c->nxt == c->una) c->sentAt = now(); c->out += d; push(*c); } }
+  void reserve(uint32_t id) { Conn *c = byId(id); if (c) c->out.reserve(ROOM + 200); }                 // growing by itself would take three times as much for a moment
+  void finish(uint32_t id) { Conn *c = byId(id); if (c && c->more) { if (c->nxt == c->una) c->sentAt = now(); c->more = false; push(*c); c->out.shrink_to_fit(); } }
+  size_t held() { size_t n = 0; for (Conn &c : conn) if (c.used) n += c.out.size(); return n; }        // on its way to the Amiga, all together
 
   static std::string field(const std::string &head, const char *name) {     // a line of the request's heading
     size_t n = strlen(name);
@@ -86,6 +101,16 @@ struct Web {
       if (want <= LIMIT && e + 4 + want <= LIMIT) {
         if (c.in.size() < e + 4 + want) return;
         size_t a = head.find(' '), b = a == std::string::npos ? a : head.find_first_of(" \r", a + 1);
+        if (b != std::string::npos && other && !strncasecmp(head.c_str() + a + 1, "http://", 7)) {      // a browser that uses us as its proxy
+          std::string url = head.substr(a + 1, b - a - 1), host = url.substr(7, url.find('/', 7) == std::string::npos ? url.npos : url.find('/', 7) - 7);
+          if (host == "10.77.0.1" || host == "10.77.0.1:80") { head.erase(a + 1, 7 + host.size()); if (head[a + 1] != '/') head.insert(a + 1, "/"); b = head.find_first_of(" \r", a + 1); }
+          else {
+            std::string method = head.substr(0, a), body = c.in.substr(e + 4, want);
+            c.id = ++ids; c.answered = c.more = true; c.in.assign(c.in.size(), 0); c.in = std::string();
+            if (!other(c.id, method, url, head, body)) { c.more = false; c.out = "HTTP/1.0 503 Busy\r\nContent-Type: text/html\r\n\r\n<h1>Too much at once</h1>Try again in a moment."; push(c); }
+            return;
+          }
+        }
         if (b != std::string::npos) c.out = page(head.substr(0, a), head.substr(a + 1, b - a - 1), head, c.in.substr(e + 4, want));
       }
     }
@@ -102,16 +127,18 @@ struct Web {
     uint32_t seq = get4(t + 4), ackNo = get4(t + 8);
     uint16_t port = get(t);
     int fl = t[13], n = tcp - th;
-    Conn *c = nullptr, *spare = conn;
+    Conn *c = nullptr, *spare = nullptr;       // spare: a free place, or the quietest one that is finished or gives no sign of life
     for (Conn &k : conn) {
       if (k.used && k.port == port && !memcmp(k.peer, p + 12, 4)) c = &k;
-      if (!k.used || (spare->used && now() - k.seen > now() - spare->seen)) if (spare->used) spare = &k;
+      if (k.used && (k.more || (!(k.answered && k.una > k.end()) && now() - k.seen < 10000))) continue;       // still at work
+      if (!spare || (spare->used && (!k.used || now() - k.seen > now() - spare->seen))) spare = &k;
     }
     if (fl & RST) { if (c && seq == c->rcv) drop(*c); return; }
     if (fl & SYN) {
       if (fl & ACK) return;
       if (!c || c->rcv != seq + 1) {
         if (!c) c = spare;
+        if (!c) return;                          // all busy: the Amiga knocks again by itself in a few seconds
         drop(*c);
         c->used = true; c->port = port; c->isn = random(); c->rcv = seq + 1;
         memcpy(c->me, p + 16, 4); memcpy(c->peer, p + 12, 4);
@@ -131,9 +158,9 @@ struct Web {
     if (!c) { send(p + 16, p + 12, port, fl & ACK ? ackNo : 0, seq + n + (fl & FIN), RST | ACK); return; }
     if (!(fl & ACK)) return;
     c->seen = now(); c->open = true; c->wnd = get(t + 14);
-    uint32_t a = ackNo - (c->isn + 1), end = c->out.size();
+    uint32_t a = ackNo - (c->isn + 1), end = c->end();
     // after going back to send something again, an answer to what went before may still come
-    if (a > c->una && a <= end + 1 && c->answered) { c->una = a; if (c->nxt < a) c->nxt = a; c->tries = 0; c->sentAt = now(); }
+    if (a > c->una && a <= end + 1 && c->answered) { c->una = a; if (c->nxt < a) c->nxt = a; c->tries = 0; c->sentAt = now(); uint32_t old = (a < end ? a : end) - c->base; if (old > 2000 || a >= end) { c->out.erase(0, old); c->base += old; } }
     bool tell = false;
     if (n || (fl & FIN)) {
       tell = true;
@@ -145,15 +172,15 @@ struct Web {
     }
     uint32_t was = c->nxt;
     request(*c); push(*c);
-    if (c->answered && c->una > end && c->una > c->out.size() && c->theirFin) { if (tell) ack(*c); drop(*c); return; }
+    if (c->answered && !c->more && c->una > end && c->una > c->end() && c->theirFin) { if (tell) ack(*c); drop(*c); return; }
     if (tell && c->nxt == was) ack(*c);
     if (c->theirFin && !c->answered) drop(*c);                                 // gone without asking anything
   }
 
   void tick() {                                // often: sends again what got lost
     for (Conn &c : conn) if (c.used) {
-      if (now() - c.seen > 60000) { drop(c); continue; }
-      if (c.answered && c.una <= c.out.size() && now() - c.sentAt > 1500) {
+      if (now() - c.seen > (c.more ? 240000u : 60000u)) { drop(c); continue; }
+      if (c.answered && (c.more ? c.una < c.end() : c.una <= c.end()) && now() - c.sentAt > 1500) {
         if (++c.tries > 15) { drop(c); continue; }
         c.nxt = c.una; push(c, true); c.sentAt = now();
       }

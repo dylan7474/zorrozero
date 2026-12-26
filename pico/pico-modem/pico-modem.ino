@@ -27,9 +27,10 @@
 #include <HTTPClient.h>
 #include "router.h"
 #include "web.h"
+#include "relay.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "6, built " __DATE__ " " __TIME__;
+const char VERSION[] = "9, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -128,7 +129,7 @@ void command(String s);
 extern struct netif *__getCYW43Netif();
 bool slip = false;
 SlipIn slipIn;
-SlipOut<32768> slipOut;
+SlipOut<16384> slipOut;
 netif_input_fn wifiInput = nullptr;
 
 void packetToNet(uint8_t *d, int n) {
@@ -394,6 +395,33 @@ void fromVersion1() {
   for (int i = 1; i < 4; i++) if (text[i % 3].length()) writeSmall(name[i % 3], text[i % 3]);       // the Wi-Fi last: it marks the end
 }
 
+/* ---- the secure web for an old browser (relay.h): the browser has http://10.77.0.1 as its proxy ----
+   The certificates of the websites are not checked: this is for reading, not for banking. */
+size_t leastFree = 1000000;               // the least memory that was free: shown on the settings page
+struct SiteNet : Relay::Net {
+  enum { KNOWN = 6 };
+  WiFiClient *c = nullptr;
+  BearSSL::Session keys[KNOWN]; String keyOf[KNOWN]; int turn = 0;         // a site we were at lately connects much faster
+  bool open(const std::string &host, int port, bool tls) override {
+    close(); why.clear();
+    if (WiFi.status() != WL_CONNECTED) { why = "The Pico is not on the Wi-Fi."; return false; }
+    if (tls) {
+      if (rp2040.getFreeHeap() < 50000) { why = "The Pico has too little memory free. Restart it."; return false; }
+      int k = 0; while (k < KNOWN && keyOf[k] != host.c_str()) k++;
+      if (k == KNOWN) { k = turn; turn = (turn + 1) % KNOWN; keyOf[k] = host.c_str(); keys[k] = BearSSL::Session(); }
+      WiFiClientSecure *s = new WiFiClientSecure; s->setInsecure(); s->setSession(&keys[k]); c = s;
+    } else c = new WiFiClient;
+    c->setTimeout(10000);
+    return c->connect(host.c_str(), port);
+  }
+  int read(uint8_t *d, int n) override { memory(); int a = c->available(); return a > 0 ? max(0, c->read(d, min(a, n))) : c->connected() ? 0 : -1; }
+  bool write(const std::string &d) override { return c->write((const uint8_t *)d.data(), d.size()) == d.size(); }
+  size_t memory() override { size_t m = rp2040.getFreeHeap(); if (m < leastFree) leastFree = m; return m; }
+  void close() override { if (c) { memory(); c->stop(); delete c; c = nullptr; } }
+} siteNet;
+Relay relay(siteNet, web, [] { return (uint32_t)millis(); });
+bool askRelay(uint32_t id, const std::string &method, const std::string &url, const std::string &head, const std::string &body) { return relay.ask(id, method, url, head, body); }
+
 /* ---- a new program from GitHub: only when asked for, and only with our signature on it (release.h) ----
    The signature is what we trust, so the certificates of the servers are not checked: they change, and need the date. */
 const char HUB[] = "https://github.com/dylan7474/zorrozero/releases/latest/download/";
@@ -550,7 +578,8 @@ std::string page(const std::string &method, const std::string &path, const std::
   o += "<table>\n<tr><td>Wi-Fi<td>" + (on ? webText("connected to " + ssid + ", address " + WiFi.localIP().toString()) : std::string("<b>not connected</b>"));
   if (wifiNews.length()) o += "\n<tr><td>Last change<td>" + webText(wifiNews);
   o += webText2("Running for", span(upSeconds())) + webText2("Last start", started) + webText2("Program", VERSION + updateNews)
-     + webText2("Packets", String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused");
+     + webText2("Packets", String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused")
+     + webText2("Memory free", String(rp2040.getFreeHeap() / 1024) + " KB" + (leastFree < 1000000 ? ", at least " + String(leastFree / 1024) + " KB so far" : ""));
   o += "</table>\n<h2>Network drive</h2>\n<p>" + std::string(had ? "Saved. Leave the password empty to keep it." : "Nothing is saved yet.")
      + "\n<form action=\"/share\"" + form + box("Server", "server", s.server) + box("Share", "share", s.share) + box("Name on Workbench", "volume", s.volume)
      + box("User", "user", s.user) + box("Password", "pass", "", true) + "<tr><td>Allow writing<td><input type=checkbox name=write value=yes" + (s.write ? " checked" : "")
@@ -640,6 +669,7 @@ void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
   Serial.begin(115200);
   Serial.ignoreFlowControl(true);       // some emulators never raise DTR
+  web.other = askRelay;
   LittleFS.begin();
   checkTrial();
   if (LittleFS.exists("/back")) updateNews = " (a newer one did not work, so this one was put back)";
@@ -660,10 +690,10 @@ void loop() {
   static int light = -1;
   if (millis() - asked > 100) { asked = millis(); up = WiFi.status() == WL_CONNECTED; }
   watchdog_hw->scratch[1] = upSeconds();
-  if (slip) slipLoop();
+  if (slip) { slipLoop(); relay.step(); }
   if (onTrial && ((slip && router.out > 5) || upSeconds() > 60)) provedGood();
   if (restartAt && millis() - restartAt > 2500) { LittleFS.remove("/back"); LittleFS.end(); rp2040.reboot(); }
-  if (hubJob && millis() - hubAt > 3000) { hubWork(); return; }
+  if (hubJob && relay.state == Relay::IDLE && millis() - hubAt > 3000) { hubWork(); return; }        // two secure connections do not fit in the memory
   if (newWifi && millis() - newWifiAt > 3000) { tryNewWifi(); return; }
   if (slip) ;
   else if (Serial.available()) fromAmiga();
