@@ -1,6 +1,7 @@
-/* g++ -O1 -fsanitize=address,undefined -o pt pocket-test.cpp -lssl -lcrypto && ./pt      the page service for Skywave, with a pretend website, over a bad line
+/* g++ -O1 -fsanitize=address,undefined -o pt pocket-test.cpp -lssl -lcrypto -lz && JPG=photo.jpg ./pt      the page service for Skywave, with a pretend website, over a bad line
    ./pt serve 7802 [KB a second from the website]     for a real Skywave: real websites, and every byte goes through web.h as packets at the speed of the cable */
 #include <functional>
+#include <zlib.h>
 #define main relay_main
 #include "relay-test.cpp"
 #undef main
@@ -31,11 +32,14 @@ struct Line {
 };
 static void round(std::vector<Line *> l) { if (!real) T += 20; web.tick(); for (int i = 0; i < 4; i++) { if (!pk->busy()) relay->step(); if (relay->state == Relay::IDLE) pk->step(); } for (auto k : l) k->tick(); std::vector<Pkt> w; w.swap(wire); for (auto &p : w) for (auto k : l) k->take(p); }
 /* the messages, taken apart and checked */
-struct Seen { std::string text, address, title, status; int page = -1, ends = 0, height = 0, go = -1, links = 0, fields = 0; bool sound = true; int firstLink = 0, fieldId = 0; };
+struct Seen { std::string text, address, title, status; int page = -1, ends = 0, height = 0, go = -1, links = 0, fields = 0; bool sound = true; int firstLink = 0, fieldId = 0, places = 0, linked = 0; };
+struct Shot { int w = 0, h = 0, next = 0; std::string dots; bool ok = true; }; static std::map<int, Shot> shots;
 static Seen look(std::string &g) {
-  Seen s; while (g.size() >= 8) { const uint8_t *h = (const uint8_t *)g.data(); uint32_t n = Web::get4(h + 4); if (n > 5000 || h[1]) { s.sound = false; return s; } if (g.size() < 8 + n) break; int pg = Web::get(h + 2); const uint8_t *p = h + 8, *e = p + n;
+  Seen s; while (g.size() >= 8) { const uint8_t *h = (const uint8_t *)g.data(); uint32_t n = Web::get4(h + 4); if (n > 5000 || h[1] > (*h == 'L')) { s.sound = false; return s; } if (g.size() < 8 + n) break; int pg = Web::get(h + 2); const uint8_t *p = h + 8, *e = p + n;
     if (*h == 'P') { std::string st = s.status; s = Seen(); s.status = st; s.page = pg; s.title.assign((const char *)p + 5, p[4]); s.address.assign((const char *)p + 5 + p[4], e - p - 5 - p[4]); s.height = Web::get(p); }
-    else if (*h == 'D') while (p < e) { if (*p == 'T') { int k = p[12], l = Web::get(p + 10); s.text.append((const char *)p + 13, k); s.text += '\n'; if (l) { s.links++; if (!s.firstLink) s.firstLink = l; } p += 13 + k; } else if (*p == 'F') { s.fields++; s.fieldId = Web::get(p + 11); p += 14 + p[13]; } else if (*p == 'B') p += 10; else { s.sound = false; break; } if (p > e) s.sound = false; }
+    else if (*h == 'D') while (p < e) { if (*p == 'T') { int k = p[12], l = Web::get(p + 10); s.text.append((const char *)p + 13, k); s.text += '\n'; if (l) { s.links++; if (!s.firstLink) s.firstLink = l; } p += 13 + k; } else if (*p == 'F') { s.fields++; s.fieldId = Web::get(p + 11); p += 14 + p[13]; } else if (*p == 'B') p += 10; else if (*p == 'I') { s.places++; if (Web::get(p + 11)) s.linked++; p += 13; } else { s.sound = false; break; } if (p > e) s.sound = false; }
+    else if (*h == 'L') { std::string d(p, e); if (h[1]) { std::string o(Web::get4(p), 0); z_stream z = {}; inflateInit2(&z, -15); z.next_in = (Bytef *)p + 4; z.avail_in = n - 4; z.next_out = (Bytef *)&o[0]; z.avail_out = o.size(); int q = inflate(&z, Z_FINISH); inflateEnd(&z); if (q != Z_STREAM_END || z.total_out != o.size()) s.sound = false; d = o; }
+      const uint8_t *b = (const uint8_t *)d.data(); Shot &t = shots[Web::get(b)]; t.w = Web::get(b + 2); t.h = Web::get(b + 4); if (Web::get(b + 6) != t.next || (d.size() - 8) % t.w) t.ok = false; t.next += (d.size() - 8) / t.w; t.dots += d.substr(8); for (size_t i = 8; i < d.size(); i++) if (b[i] < 32 || b[i] > 247) t.ok = false; }
     else if (*h == 'H') s.height = Web::get(p); else if (*h == 'V') s.go = Web::get(p); else if (*h == 'S') s.status.assign((const char *)p, n); else if (*h == 'E') s.ends++; else s.sound = false;
     g.erase(0, 8 + n); }
   return s;
@@ -76,6 +80,17 @@ int main(int n, char **v) {
     chk(twice(whole.substr(0, whole.size() - 12), whole) && s.text == "first second\n", "a page that was cut short is asked for again"); chk(twice("", whole) && s.text == "first second\n", "and one that never began");
     chk(twice(whole.substr(0, whole.size() - 12), whole.substr(0, whole.size() - 12)) && s.text.find("stopped here") != s.text.npos && s.text.find("first") != s.text.npos, "cut short twice: it says so");
     std::string l = "<p>a", m; for (int i = 0; i < 900; i++) l += "<p>line"; l += "<script>half"; int o = fake.opens; chk(one("j.b", head + "Content-Length: 99999\r\n\r\n" + l) && fake.opens == o + 1 && s.text.find("stopped here") != s.text.npos, "a long one is kept, and says so"); }
+  if (FILE *f = fopen(getenv("JPG") ? getenv("JPG") : "", "rb")) {                             /* pictures */
+    std::string j; char b[4096]; size_t k; while ((k = fread(b, 1, sizeof b, f)) > 0) j.append(b, k); fclose(f); const std::string jh = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n"; std::string pp = "<h1>P</h1>"; for (int i = 0; i < 9; i++) pp += "<p>story<a href=/s><img src='http://p.b/" + std::to_string(i) + ".jpg?x=1&amp;y=2' width=240 height=135></a>"; pp += "<img src=http://p.b/x.png width=99 height=99><img src=http://p.b/y.jpg width=9 height=9>";
+    auto load = [&](const std::string &pic, int more = 3000) { fake.tlsAnswer = head + "Content-Length: " + std::to_string(pp.size()) + "\r\n\r\n" + pp; fake.answer = pic; shots.clear(); a.say("GO pics.b"); bool ok = until({ &a }, a, s); Seen t = s; for (int i = 0; i < more; i++) round({ &a }); Seen u = look(a.got); return ok && u.sound && t.sound; }; auto whole = [&] { int n = 0; for (auto &x : shots) n += x.second.ok && x.second.next == x.second.h && x.second.w == 240 && x.second.h == 135; return n; };
+    chk(load(jh + "\r\n" + j) && s.places == 0 && shots.empty(), "an old Skywave gets no pictures"); a.say("HELLO 2 900 200 100 100 1");
+    chk(load(jh + "Content-Length: " + std::to_string(j.size()) + "\r\n\r\n" + j) && s.places == 9 && s.linked == 9 && whole() == 2 && shots.size() == 2 && fake.asked.find("GET /1.jpg?x=1&y=2 H") == 0, "the pictures that can be seen come, and no others"); std::string dots = shots[1].dots;
+    a.say("SEE " + std::to_string(s.page) + " 1000 200"); for (int i = 0; i < 4000; i++) round({ &a }); look(a.got); chk(whole() > 4 && whole() < 9 && shots.count(7), "and more after scrolling"); 
+    int g = 0; for (int i = 0; i < 6; i++) { a.loss = i * 3; g += load(i & 1 ? jh + "\r\n" + j : jh + "Transfer-Encoding: chunked\r\n\r\n" + chunks(j), 12000) && whole() == 2 && shots[1].dots == dots; } a.loss = 0; chk(g == 6, "whole with up to 15% lost, in chunks or not");
+    chk(load("HTTP/1.1 404 No\r\nContent-Type: text/html\r\n\r\nno") && shots.empty() && load("HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\n\r\nRIFF") && shots.empty() && load("") && shots.empty() && !p.busy() && !p.jp, "pictures that are not there, or of another kind");
+    chk(load(jh + "\r\n" + j.substr(0, j.size() / 2)) && whole() == 0 && shots[1].next > 20 && shots[1].ok && !p.busy(), "half a picture"); g = 0; for (int i = 0; i < 150; i++) { std::string q = j; for (int n = 5; n--;) q[rand() % (i & 1 ? 700 : q.size())] = rand(); g += load(jh + "\r\n" + q, 500); } chk(g == 150, "150 spoiled pictures");
+    g = 0; for (int i = 0; i < 40; i++) { load(jh + "\r\n" + j, 1 + i * 2); a.got.clear(); std::string keep = fake.tlsAnswer; a.say("GO home"); a.stopped = false; std::string all; for (int q = 0; q < 1500; q++) round({ &a }); g += p.r && !strcmp(p.r->title, "Start") && !p.jp; a.got.clear(); } chk(g == 40, "leaving while a picture comes"); a.say("HELLO 2 900 200 50 100");
+  } else chk(false, "JPG=photo.jpg is not set");
   std::string big = "<h1>Long</h1>"; int words = 0; for (int i = 0; i < 6000; i++) { big += "<p><a href=/page/" + std::to_string(i) + ">word" + std::to_string(i) + "</a> and some more of it"; words++; }
   int good = 0; for (int i = 0; i < 6; i++) { a.loss = i * 3; good += one("big.b", head + "\r\n" + big.substr(0, 150000)) && s.text.find("word2500 and") != s.text.npos && s.title.empty(); } a.loss = 0; chk(good == 6, "a long page whole, with up to 15% lost each way"); if (good != 6) printf("  %d %s %zu\n", good, s.title.c_str(), s.text.size());
   chk(one("big.b", head + "\r\n" + big) && s.height <= 65000 && s.ends == 1, "a page that is too long is cut");

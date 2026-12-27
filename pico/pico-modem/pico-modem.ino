@@ -32,7 +32,7 @@
 #include "pocket.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "12, built " __DATE__ " " __TIME__;
+const char VERSION[] = "13, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -585,7 +585,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   o += webText2("Running for", span(upSeconds())) + webText2("Last start", started) + webText2("Program", VERSION + updateNews)
      + webText2("Packets", String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused")
      + webText2("Memory free", String(rp2040.getFreeHeap() / 1024) + " KB" + (leastFree < 1000000 ? ", at least " + String(leastFree / 1024) + " KB so far" : ""));
-  if (pocket.pages) o += webText2("Skywave", String(pocket.pages) + " pages, the last one " + String(pocket.lastKB) + " KB in " + String(pocket.lastMs / 1000.0, 1) + " s");
+  if (pocket.pages) o += webText2("Skywave", String(pocket.pages) + " pages, the last one " + String(pocket.lastKB) + " KB in " + String(pocket.lastMs / 1000.0, 1) + " s" + (pocket.picsDone ? "; " + String(pocket.picsDone) + " pictures, the last one in " + String(pocket.picMs / 1000.0, 1) + " s" : ""));
   o += "</table>\n<h2>Network drive</h2>\n<p>" + std::string(had ? "Saved. Leave the password empty to keep it." : "Nothing is saved yet.")
      + "\n<form action=\"/share\"" + form + box("Server", "server", s.server) + box("Share", "share", s.share) + box("Name on Workbench", "volume", s.volume)
      + box("User", "user", s.user) + box("Password", "pass", "", true) + "<tr><td>Allow writing<td><input type=checkbox name=write value=yes" + (s.write ? " checked" : "")

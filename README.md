@@ -42,7 +42,8 @@ THEA1200's own Linux has drivers for USB devices of the "CDC-ACM" kind and for F
   Pico is 10.77.0.1 and also answers for the name server. The AmiTCP drawer is made in amiga-apps, folder `internet`.
   Tests: `test/router-test.cpp` (no network) and `python3 check_internet.py /dev/ttyACM0` (the real Pico).
 - **Pages for Skywave** (version 10 and later): Skywave, a web browser for the Amiga, opens a line to `10.77.0.1`, port 7800, and gets text, links and search
-  fields; the Pico fetches the page over https and reads it as it streams past, in 42 KB of memory (`pico/pico-modem/pocket.h`, `reader.h`). No pictures, scripts
+  fields; the Pico fetches the page over https and reads it as it streams past, in 42 KB of memory (`pico/pico-modem/pocket.h`, `reader.h`). From version 13 the
+  photos that can be seen come after the text: plain JPEG only, made smaller, dithered and squeezed on the Pico (`jpeg.h`, `squeeze.h`, `test/jpeg-test.cpp`). No scripts
   or cookies, and certificates are not checked. Tests: `test/pocket-test.cpp`; `./pt serve 7802` plays the Pico for a real Skywave.
 - **Settings page:** in internet mode the Amiga finds `http://10.77.0.1`: status, black box (how long it has run, why it last started),
   network drive details for the Drive program, Wi-Fi and speed. It lives on the SLIP side only (`pico/pico-modem/web.h`), so nothing on the Wi-Fi can

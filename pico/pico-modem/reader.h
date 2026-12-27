@@ -3,12 +3,15 @@
    The caller gives send(); feeds the page with rd_feed(). */
 #pragma once
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
 #include "widths.h"
 #define POOL 34000                              /* the addresses of the page's links and fields */
 #define LINKS 1500
+#define PICS 120                                /* pictures of a page: Skywave has room for 400 */
+#define PICW 320                                /* no wider than this: the cable is slow */
 #define OUT 1400
 typedef void (*RdSend)(char type, const unsigned char *d, int n);
 struct Reader {
@@ -23,7 +26,7 @@ struct Reader {
     char ent[10]; int entn, u8, u8n;
     unsigned char word[200]; int wordn, space;
     unsigned char run[200]; int runn, runx, runf, runc, runl;      /* a piece of a line, all of one kind */
-    int x, y, lineh, indent, bold, big, cur, pre, quote, li, h0, anch; long read; int texts; int bullet, cell, strip, flat, waslink, go, gone;      /* go: where the page proper begins; the menus above it are a scroll away */
+    int x, y, lineh, indent, bold, big, cur, pre, quote, li, h0, anch; long read; int texts; int iw, ih, wantpics, npics; unsigned short pic[PICS + 1]; int bullet, cell, strip, flat, waslink, go, gone;      /* go: where the page proper begins; the menus above it are a scroll away */
 };
 static int rd_size(struct Reader *r, int css) { static const unsigned char s[19] = { 9,10,11,12,13,14,15,16,17,18,20,22,24,26,28,32,36,42,48 }; int want = css * r->zoom * (r->tall ? 13 : 10) / 1000, i, b = 0; for (i = 1; i < 19; i++) if (abs(s[i] - want) < abs(s[b] - want)) b = i; return b; }
 static const unsigned char rd_px[19] = { 9,10,11,12,13,14,15,16,17,18,20,22,24,26,28,32,36,42,48 };
@@ -101,6 +104,17 @@ static int rd_keep(struct Reader *r, char kind, const char *a, const char *b, co
     int n = strlen(a) + strlen(b) + strlen(c) + 2; if (r->nlinks >= LINKS || r->pooln + n > POOL) return 0;
     r->link[r->nlinks++] = r->pooln; r->pool[r->pooln] = kind; sprintf(r->pool + r->pooln + 1, "%s%s%s", a, b, c); r->pooln += n; return r->nlinks;
 }
+/* A place for a picture; it comes later, when it can be seen. In the pool: 'I', 1 = sent, y, w, h, address */
+static void rd_pic(struct Reader *r)
+{
+    char *a = r->href, *e, *b; unsigned char *p; int n = strlen(a), k = strcspn(a, "?#"), w, h; if (!r->wantpics || r->npics >= PICS || r->iw < 60 || r->ih < 40) return;
+    if (!((k > 4 && !strncasecmp(a + k - 4, ".jpg", 4)) || (k > 5 && !strncasecmp(a + k - 5, ".jpeg", 5)))) return;
+    rd_unent(a); n = strlen(a); if (r->pooln + n + 9 > POOL) return;
+    rd_block(r, 4); rd_start(r); w = r->iw * r->zoom / 100; k = r->w - r->indent - 8; if (k > PICW) k = PICW; if (w > k) w = k; h = r->ih * w / r->iw; if (h > 400) { h = 400; w = r->iw * h / r->ih; } if (r->tall) h /= 2; if (w < 8 || h < 8) return;
+    b = r->pool + r->pooln; r->pic[++r->npics] = r->pooln; e = b; *e++ = 'I'; *e++ = 0; *e++ = r->y >> 8; *e++ = r->y; *e++ = w >> 8; *e++ = w; *e++ = h >> 8; *e++ = h; memcpy(e, a, n + 1); r->pooln += n + 9;
+    if (r->outn + 13 > OUT) rd_flush(r);
+    p = r->out + r->outn; *p++ = 'I'; p16(&p, r->indent); p16(&p, r->y); p16(&p, w); p16(&p, h); p16(&p, r->npics); p16(&p, r->cur); r->outn = p - r->out; r->y += h + (r->tall ? 3 : 6); r->anch = r->y;
+}
 static int rd_is(struct Reader *r, const char *list) { char k[16]; snprintf(k, sizeof(k), " %s ", r->tag); return strstr(list, k) != 0; }
 /* The class of a tag. Some things are only for the programs that read a page aloud, or for people who edit it; `strip` = a row of small facts */
 static void rd_class(struct Reader *r)
@@ -121,6 +135,7 @@ static void rd_tag(struct Reader *r)            /* a tag is complete */
     int o = !r->close; char *t = r->tag;
     if (r->skip[0]) { if (!strcmp(t, r->skip)) { r->skipd += o ? 1 : -1; if (r->skipd <= 0) r->skip[0] = 0; } return; }
     if (o && (rd_is(r, " script style svg noscript template iframe select button ") || (!strcmp(t, "nav") && r->go > 0 && r->y < r->go + r->ph) || (r->hidden && !rd_is(r, " input img br hr meta link source area base col embed wbr html body main ")))) { rd_put(r); strcpy(r->skip, t); r->skipd = 1; return; }
+    if (!strcmp(t, "img")) { if (o) rd_pic(r); return; }
     if (r->flat) { if (rd_is(r, " div p ")) { rd_put(r); return; } if (!strcmp(t, "li")) { rd_put(r); if (o && r->flat++ > 1) { r->space = 1; r->cur = 0; r->word[0] = 183; r->wordn = 1; rd_put(r); r->space = 1; } return; } if (rd_is(r, " ul ol ")) r->flat = 0; }
     if (r->cell && rd_is(r, " div center p ")) { rd_put(r); if (r->cell) return; }                  /* the cell of a table is still empty */
     if (!strcmp(t, "title")) { r->intitle = o && !r->title[0] && !r->started; return; }
@@ -147,8 +162,8 @@ static void rd_tag(struct Reader *r)            /* a tag is complete */
 static void rd_attr(struct Reader *r)
 {
     r->attr[r->nattr] = 0; r->val[r->nval] = 0;
-    if (!strcmp(r->attr, "href") || !strcmp(r->attr, "action")) strcpy(r->href, r->val); else if (!strcmp(r->attr, "name")) snprintf(r->name, sizeof(r->name), "%s", r->val); else if (!strcmp(r->attr, "type") || !strcmp(r->attr, "method")) { int i; snprintf(r->type, sizeof(r->type), "%s", r->val); for (i = 0; r->type[i]; i++) r->type[i] = tolower((unsigned char)r->type[i]); }
-    else if (!strcmp(r->attr, "value")) snprintf(r->value, sizeof(r->value), "%s", r->val); else if (!strcmp(r->attr, "class")) rd_class(r); else if (!strcmp(r->attr, "hidden") || !strcmp(r->attr, "hreflang") /* the same page in another language: Wikipedia has 300 */ || (!strcmp(r->attr, "style") && (strstr(r->val, "display:none") || strstr(r->val, "display: none")))) r->hidden = 1;
+    if (!strcmp(r->attr, "href") || !strcmp(r->attr, "src") || !strcmp(r->attr, "action")) strcpy(r->href, r->val); else if (!strcmp(r->attr, "name")) snprintf(r->name, sizeof(r->name), "%s", r->val); else if (!strcmp(r->attr, "type") || !strcmp(r->attr, "method")) { int i; snprintf(r->type, sizeof(r->type), "%s", r->val); for (i = 0; r->type[i]; i++) r->type[i] = tolower((unsigned char)r->type[i]); }
+    else if (!strcmp(r->attr, "value")) snprintf(r->value, sizeof(r->value), "%s", r->val); else if (!strcmp(r->attr, "width")) r->iw = strchr(r->val, '%') ? 0 : atoi(r->val); else if (!strcmp(r->attr, "height")) r->ih = strchr(r->val, '%') ? 0 : atoi(r->val); else if (!strcmp(r->attr, "class")) rd_class(r); else if (!strcmp(r->attr, "hidden") || !strcmp(r->attr, "hreflang") /* the same page in another language: Wikipedia has 300 */ || (!strcmp(r->attr, "style") && (strstr(r->val, "display:none") || strstr(r->val, "display: none")))) r->hidden = 1;
     r->nattr = r->nval = 0;
 }
 enum { R_TEXT, R_OPEN, R_NAME, R_ATTR, R_EQ, R_VAL, R_BANG, R_COMMENT, R_ENT };
@@ -159,8 +174,8 @@ static void rd_feed(struct Reader *r, const char *d, int n)
         switch (r->st) {
         case R_TEXT: if (c == '<') { r->st = R_OPEN; r->ntag = r->close = 0; } else if (r->skip[0]) break; else if (c == '&') { r->st = R_ENT; r->entn = 0; } else rd_byte(r, c); break;
         case R_ENT: if (c == ';' || r->entn == 9 || !(isalnum(c) || c == '#')) { int e; r->ent[r->entn] = 0; r->st = R_TEXT; if ((e = rd_entity(r->ent))) { rd_letter(r, e); if (c != ';') goto again; } else { int i; rd_letter(r, '&'); for (i = 0; i < r->entn; i++) rd_letter(r, r->ent[i]); goto again; } } else r->ent[r->entn++] = c; break;
-        case R_OPEN: if (c == '/') { r->close = 1; r->st = R_NAME; } else if (c == '!' || c == '?') { r->st = R_BANG; r->q = 0; } else if (isalpha(c)) { r->st = R_NAME; goto again; } else { r->st = R_TEXT; if (!r->skip[0]) rd_letter(r, '<'); goto again; } r->href[0] = r->name[0] = r->type[0] = r->value[0] = 0; r->hidden = r->strip = 0; r->nattr = r->nval = 0; break;
-        case R_NAME: if (r->ntag == 0 && !r->close) { r->href[0] = r->name[0] = r->type[0] = r->value[0] = 0; r->hidden = r->strip = 0; r->nattr = r->nval = 0; }
+        case R_OPEN: if (c == '/') { r->close = 1; r->st = R_NAME; } else if (c == '!' || c == '?') { r->st = R_BANG; r->q = 0; } else if (isalpha(c)) { r->st = R_NAME; goto again; } else { r->st = R_TEXT; if (!r->skip[0]) rd_letter(r, '<'); goto again; } r->href[0] = r->name[0] = r->type[0] = r->value[0] = 0; r->hidden = r->strip = r->iw = r->ih = 0; r->nattr = r->nval = 0; break;
+        case R_NAME: if (r->ntag == 0 && !r->close) { r->href[0] = r->name[0] = r->type[0] = r->value[0] = 0; r->hidden = r->strip = r->iw = r->ih = 0; r->nattr = r->nval = 0; }
             if (isalnum(c) || c == '-') { if (r->ntag < 11) r->tag[r->ntag++] = tolower(c); } else { r->tag[r->ntag] = 0; r->st = R_ATTR; goto again; } break;
         case R_ATTR: if (c == '>') { if (r->nattr) rd_attr(r); r->st = R_TEXT; rd_tag(r); } else if (c == '=') { r->st = R_EQ; } else if (isspace(c) || c == '/') { if (r->nattr) rd_attr(r); } else if (r->skip[0] && (c == '"' || c == '\'')) break; else if (r->nattr < 11) r->attr[r->nattr++] = tolower(c); break;
         case R_EQ: if (isspace(c)) break; r->st = R_VAL; if (c == '"' || c == '\'') { r->q = c; break; } r->q = 0; goto again;
@@ -177,6 +192,6 @@ static void rd_end(struct Reader *r) { rd_block(r, 0); if (!r->started) { const 
 static int rd_follow(struct Reader *r, int id, const char *text, char *out, int room)      /* the address behind a link, or behind a filled-in field */
 {
     char *e; int n; if (id < 1 || id > r->nlinks) return 0;
-    e = r->pool + r->link[id - 1]; if (*e == 'L') { rd_join(out, room, r->base, e + 1); return 1; }
+    e = r->pool + r->link[id - 1]; if (*e == 'I') return 0; if (*e == 'L') { rd_join(out, room, r->base, e + 1); return 1; }
     snprintf(out, room - 3, "%s=", e + 1); n = strlen(out); for (; *text && n < room - 4; text++) if (isalnum((unsigned char)*text)) out[n++] = *text; else n += sprintf(out + n, "%%%02X", (unsigned char)*text); out[n] = 0; return 1;
 }
