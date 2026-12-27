@@ -7,6 +7,9 @@
 #include <stdlib.h>
 #include <string>
 
+/* Empties something and gives its memory back. Do not write x = X() for that: a std::string keeps its memory then, and so the Pico slowly ran out of it */
+template <class X> inline void empty(X &x) { X e; std::swap(x, e); }
+
 struct Web {
   typedef void (*Send)(uint8_t *packet, int len);
   typedef std::string (*Page)(const std::string &method, const std::string &path, const std::string &head, const std::string &body);
@@ -59,7 +62,7 @@ struct Web {
     toAmiga(p, 20 + tcp);
   }
   void ack(Conn &c) { send(c.local, c.me, c.peer, c.port, c.isn + 1 + c.nxt, c.rcv, ACK); }
-  void drop(Conn &c) { c = Conn(); }
+  void drop(Conn &c) { empty(c); }
 
   /* The answer, and one more number for the goodbye. `force` sends one piece even if the window is shut. */
   void push(Conn &c, bool force = false) {
@@ -110,7 +113,7 @@ struct Web {
           if (host == "10.77.0.1" || host == "10.77.0.1:80") { head.erase(a + 1, 7 + host.size()); if (head[a + 1] != '/') head.insert(a + 1, "/"); b = head.find_first_of(" \r", a + 1); }
           else {
             std::string method = head.substr(0, a), body = c.in.substr(e + 4, want);
-            c.id = ++ids; c.answered = c.more = true; c.in.assign(c.in.size(), 0); c.in = std::string();
+            c.id = ++ids; c.answered = c.more = true; c.in.assign(c.in.size(), 0); empty(c.in);
             if (!other(c.id, method, url, head, body)) { c.more = false; c.out = "HTTP/1.0 503 Busy\r\nContent-Type: text/html\r\n\r\n<h1>Too much at once</h1>Try again in a moment."; push(c); }
             return;
           }
@@ -174,7 +177,7 @@ struct Web {
         if (c->line) { if (n && c->more && heard) heard(c->id, (char *)t + th, n); }
         else if (!c->answered) c->in.append((char *)t + th, c->in.size() + n <= LIMIT ? n : LIMIT - c->in.size());
         c->rcv += n;
-        if (fl & FIN) { c->rcv++; c->theirFin = true; if (c->line) { c->more = false; c->id = 0; c->out.clear(); c->base = c->una = c->nxt; } }
+        if (fl & FIN) { c->rcv++; c->theirFin = true; if (c->line) { c->more = false; c->id = 0; empty(c->out); c->base = c->una = c->nxt; } }
       }
     }
     uint32_t was = c->nxt;

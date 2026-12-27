@@ -65,13 +65,15 @@ struct Pocket {
     if (!pics || !r) return false;
     for (int far = 1; far < 3; far++) for (int i = 1; i <= r->npics; i++) { uint8_t *e = (uint8_t *)r->pool + r->pic[i]; int y = e[2] << 8 | e[3], h = e[6] << 8 | e[7]; if (e[1] || y + h <= viewY || y >= viewY + ph * far) continue;
         e[1] = 1; static char u[512]; rd_join(u, sizeof u, r->base, (char *)e + 8); pw = e[4] << 8 | e[5]; phh = h; rows = 0;
-        if (!sq) sq = (Squeeze *)malloc(sizeof(Squeeze)); dots = (uint8_t *)malloc(SQ_IN * 2 + 16); if (!sq || !dots) { picFree(); pics = false; return false; }
+        if (!sq) sq = (Squeeze *)malloc(sizeof(Squeeze)); dots = (uint8_t *)malloc(SQ_IN * 2 + 16); if (!sq || !dots) { picFree(); picsLost++; lostWhy = "too little memory"; return false; }
         pic = i; url = u; jumps = 0; second = true; ending = false; began = now(); t = {}; start(); return true; }
     if (!net.held.empty() && now() - heldAt > 4000) net.close();
     return false;
   }
   void picFree() { if (jp) jp_close(jp); free(jp); if (pg) { pg->~PngGif(); free(pg); pg = nullptr; } free(sq); free(dots); jp = nullptr; sq = nullptr; dots = nullptr; pic = 0; ending = false; }
-  void picEnd(bool ok) {
+  uint32_t picsLost = 0; std::string lostWhy;      // for the settings page
+  void picEnd(bool ok, const std::string &why = "") {
+    if (!ok) { picsLost++; lostWhy = why; }
     const bool keep = ok && alive && counted && !left && used == have; std::string site = origin; if (ok) { picsDone++; picMs = now() - began; t.all = picMs; picT = t; }
     if (keep) { picFree(); idle(); net.held = site; heldAt = now(); } else stop();
   }
@@ -113,8 +115,8 @@ struct Pocket {
     "<li><a href=\"https://en.wikipedia.org/wiki/Amiga\">Wikipedia: Amiga</a><li><a href=\"https://news.ycombinator.com/\">Hacker News</a><li><a href=\"https://aminet.net/\">Aminet</a></ul><p>Your Pico fetches these pages by itself: text, links, searching and photos."); }
   std::string origin;
   void stop() { if (pic) picFree(); free(sq); sq = nullptr; net.close(); idle(); }
-  void idle() { free(gz); gz = nullptr; gzipped = skim = false; fullAt = 0; state = IDLE; have = used = 0; line = std::string(); to = std::string(); type = std::string(); size = std::string(); }
-  void sorry(const char *what, const char *more) { if (pic) { picEnd(false); return; } stop(); own(url.c_str(), "<title>Sorry</title><h1>" + std::string(what) + "</h1><p>" + html(url) + "<p>" + more); }
+  void idle() { free(gz); gz = nullptr; gzipped = skim = false; fullAt = 0; state = IDLE; have = used = 0; empty(line); empty(to); empty(type); empty(size); }
+  void sorry(const char *what, const char *more) { if (pic) { picEnd(false, what); return; } stop(); own(url.c_str(), "<title>Sorry</title><h1>" + std::string(what) + "</h1><p>" + html(url) + "<p>" + more); }
 
   /* Gives the memory back, for the update from GitHub. The next click loads the page again */
   void rest() { if (!busy()) { if (!net.held.empty()) net.close(); free(r); r = nullptr; } }
@@ -149,7 +151,7 @@ struct Pocket {
     }
     if (!gzipped) { free(gz); gz = nullptr; }
     if (packed) { sorry("This page comes packed", "The Pico cannot unpack it."); return; }
-    if (pic) { if (status != 200 || (counted && !chunked && !left) || !picBegin()) { picEnd(false); return; } if (chunked) counted = false; state = BODY; return; }
+    if (pic) { if (status != 200 || (counted && !chunked && !left) || !picBegin()) { picEnd(false, "the website answered " + std::to_string(status) + ", " + type.substr(0, 40)); return; } if (chunked) counted = false; state = BODY; return; }
     text = Relay::starts(type, "text/plain");
     if (!type.empty() && !text && !Relay::has(type, "html") && !Relay::has(type, "xml")) { sorry("This is a picture or a file, not a page", html(type).c_str()); return; }
     if (chunked) counted = false;
@@ -159,7 +161,7 @@ struct Pocket {
   void cut(const char *what, const char *more) {
     if (held && state == HEAD && !status && line.empty()) { afresh(); return; }
     if (skim) { left = 1; picEnd(true); return; }
-    if (pic) { if (state == BODY) ending = true; else picEnd(false); return; }
+    if (pic) { if (state == BODY) ending = true; else picEnd(false, what); return; }
     bool early = state == HEAD || r->y < 3 * ph;                                                 // later it would pull the page away from somebody who reads
     if (state == BODY && !chunked && !(counted && left)) { done(); return; }
     if (!second && early) { second = true; say("The website stopped half way. Once more..."); stop(); again = true; return; }
@@ -201,7 +203,7 @@ struct Pocket {
       if (r->y > 64000 || k == Gunzip::DONE) { finish(); return; } if (k == Gunzip::AGAIN) { tell(); return; }
       if (k == Gunzip::BAD || ending) { gzipped = ending = false; chunked = true; counted = false; second = true; cut("", ""); return; }      // it says that the page is not whole
     }
-    if (pic && state == BODY && !skim) { uint32_t t0 = us(); int k = picStep(); t.work += us() - t0; if (k == 2) return; if (k == JP_DONE && alive && counted && left < 3000 && left + have - used > 0) { skim = true; if (!left) { used = have; picEnd(true); return; } } else if (k || ending || (jp && jp_room(jp) < 250)) { picEnd(k == JP_DONE); return; } }      // k = 2: some rows went out, and there are more
+    if (pic && state == BODY && !skim) { uint32_t t0 = us(); int k = picStep(); t.work += us() - t0; if (k == 2) return; if (k == JP_DONE && alive && counted && left < 3000 && left + have - used > 0) { skim = true; if (!left) { used = have; picEnd(true); return; } } else if (k || ending || (jp && jp_room(jp) < 250)) { picEnd(k == JP_DONE, k == JP_MEMORY ? "too little memory" : k == JP_KIND ? "a kind of JPEG that the Pico cannot read" : "it was damaged, or not complete"); return; } }      // k = 2: some rows went out, and there are more
     if (used == have) {
       used = 0; have = 0; int n = net.read(buf, sizeof buf);
       if (n < 0) { cut("The website hung up", "Try again."); return; }

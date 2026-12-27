@@ -52,7 +52,7 @@ struct Relay {
   }
 
   void send(const std::string &d) { web.feed(job.id, d); }
-  void end() { png.reset(); heads = std::string(); all = busy = false; net.close(); web.finish(job.id); job = Job(); got = std::string(); line = std::string(); state = IDLE; }
+  void end() { png.reset(); empty(heads); all = busy = false; net.close(); web.finish(job.id); empty(job); empty(got); empty(line); state = IDLE; }
   void sorry(const char *what, const char *more) {
     send("HTTP/1.0 502 Sorry\r\nContent-Type: text/html\r\n\r\n<html><head><title>Sorry</title></head><body><h1>" + std::string(what) + "</h1>\n<p>" + html(job.host) + "\n<p>" + more + "\n<p><small>This message is from your Pico.</small></body></html>\n");
     end();
@@ -129,7 +129,7 @@ struct Relay {
   void picture() {                            // some of the GIF
     if (png->possible > 0 && !heads.empty()) {
       if (!png->prepare() || net.memory() < SPARE) png->possible = -1;
-      else { send(heads); heads = std::string(); }
+      else { send(heads); empty(heads); }
     }
     std::string o; PngGif::Result r = png->run(o); send(o); last = now();
     busy = r == PngGif::AGAIN;
@@ -156,9 +156,9 @@ struct Relay {
 
   void step() {                               // often
     if (state == IDLE) {                      // the last one must be nearly gone first: the Pico has little memory
-      bool any = waiting > 0 && web.held() < 4000; if (any) { job = queue[0]; for (int i = 1; i < waiting; i++) queue[i - 1] = queue[i]; queue[--waiting] = Job(); } int r = any ? web.room(job.id) : 0;
+      bool any = waiting > 0 && web.held() < 4000; if (any) { job = queue[0]; for (int i = 1; i < waiting; i++) queue[i - 1] = queue[i]; empty(queue[--waiting]); } int r = any ? web.room(job.id) : 0;
       if (!any) return;
-      if (r < 0) { job = Job(); return; }     // the Amiga changed its mind
+      if (r < 0) { empty(job); return; }     // the Amiga changed its mind
       web.reserve(job.id); tries = 0; tried = false; if (!job.tls && job.port == 80 && isSecure(job.host)) { job.tls = true; job.port = 443; }
       if (!connect()) sorry("The website does not answer", net.why.empty() ? "Is the name right? The website may also be down, or ask for a newer kind of encryption than the Pico has." : net.why.c_str());
       return;

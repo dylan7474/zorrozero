@@ -32,7 +32,7 @@
 #include "pocket.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "15, built " __DATE__ " " __TIME__;
+const char VERSION[] = "16, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -596,6 +596,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   if (pocket.pages) o += webText2("Skywave", String(pocket.pages) + " pages, the last one " + String(pocket.lastKB) + " KB in " + String(pocket.lastMs / 1000.0, 1) + " s" + (pocket.picsDone ? "; " + String(pocket.picsDone) + " pictures, the last one in " + String(pocket.picMs / 1000.0, 1) + " s" : ""));
   auto times = [](const Pocket::Times &t) { auto s = [](uint32_t ms) { return String(ms / 1000.0, 1); }; uint32_t w = t.work / 1000, k = t.open + w + t.room; return s(t.all) + " s = connecting " + s(t.open) + ", sums " + s(w) + ", cable full " + s(t.room) + ", waiting for the website " + s(t.all > k ? t.all - k : 0); };
   if (pocket.pages) o += webText2("Last page", times(pocket.pageT)); if (pocket.picsDone) o += webText2("Last photo", times(pocket.picT));
+  if (pocket.picsLost) o += webText2("Photos that failed", String(pocket.picsLost) + ", the last one: " + String(pocket.lostWhy.c_str()));
   o += "</table>\n<h2>Network drive</h2>\n<p>" + std::string(had ? "Saved. Leave the password empty to keep it." : "Nothing is saved yet.")
      + "\n<form action=\"/share\"" + form + box("Server", "server", s.server) + box("Share", "share", s.share) + box("Name on Workbench", "volume", s.volume)
      + box("User", "user", s.user) + box("Password", "pass", "", true) + "<tr><td>Allow writing<td><input type=checkbox name=write value=yes" + (s.write ? " checked" : "")
