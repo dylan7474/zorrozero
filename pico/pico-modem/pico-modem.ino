@@ -12,6 +12,7 @@
      ATI  about, how long it has run, why it last started
      ATE0 / ATE1  echo off / on        ATZ  reset
 
+   In internet mode Skywave, the web browser for the Amiga, gets its pages from port 7800: see pocket.h.
    In internet mode the Amiga finds a settings page at http://10.77.0.1: see web.h.
 
    Core: earlephilhower/arduino-pico, board rpipicow, with a small file system for the Wi-Fi details. */
@@ -28,9 +29,10 @@
 #include "router.h"
 #include "web.h"
 #include "relay.h"
+#include "pocket.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "9, built " __DATE__ " " __TIME__;
+const char VERSION[] = "10, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -143,7 +145,7 @@ void packetToNet(uint8_t *d, int n) {
   nif->output(nif, p, &to);             // finds the neighbour or the home router by itself
   pbuf_free(p);
 }
-void packetToAmiga(uint8_t *d, int n) { slipOut.add(d, n); }
+void packetToAmiga(uint8_t *d, int n) { LWIPMutex m; slipOut.add(d, n); }      // the Wi-Fi interrupts us, and has packets for the same queue
 uint32_t clockMs() { return millis(); }
 Router router(packetToNet, packetToAmiga, clockMs);
 std::string page(const std::string &method, const std::string &path, const std::string &head, const std::string &body);
@@ -406,7 +408,7 @@ struct SiteNet : Relay::Net {
     close(); why.clear();
     if (WiFi.status() != WL_CONNECTED) { why = "The Pico is not on the Wi-Fi."; return false; }
     if (tls) {
-      if (rp2040.getFreeHeap() < 50000) { why = "The Pico has too little memory free. Restart it."; return false; }
+      if (rp2040.getFreeHeap() < 42000) { why = "The Pico has too little memory free. Restart it."; return false; }
       int k = 0; while (k < KNOWN && keyOf[k] != host.c_str()) k++;
       if (k == KNOWN) { k = turn; turn = (turn + 1) % KNOWN; keyOf[k] = host.c_str(); keys[k] = BearSSL::Session(); }
       WiFiClientSecure *s = new WiFiClientSecure; s->setInsecure(); s->setSession(&keys[k]); c = s;
@@ -421,6 +423,9 @@ struct SiteNet : Relay::Net {
 } siteNet;
 Relay relay(siteNet, web, [] { return (uint32_t)millis(); });
 bool askRelay(uint32_t id, const std::string &method, const std::string &url, const std::string &head, const std::string &body) { return relay.ask(id, method, url, head, body); }
+
+/* ---- pages for Skywave, the browser on the Amiga (pocket.h) ---- */
+Pocket pocket(siteNet, web, [] { return (uint32_t)millis(); });
 
 /* ---- a new program from GitHub: only when asked for, and only with our signature on it (release.h) ----
    The signature is what we trust, so the certificates of the servers are not checked: they change, and need the date. */
@@ -580,6 +585,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   o += webText2("Running for", span(upSeconds())) + webText2("Last start", started) + webText2("Program", VERSION + updateNews)
      + webText2("Packets", String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused")
      + webText2("Memory free", String(rp2040.getFreeHeap() / 1024) + " KB" + (leastFree < 1000000 ? ", at least " + String(leastFree / 1024) + " KB so far" : ""));
+  if (pocket.pages) o += webText2("Skywave", String(pocket.pages) + " pages, the last one " + String(pocket.lastKB) + " KB in " + String(pocket.lastMs / 1000.0, 1) + " s");
   o += "</table>\n<h2>Network drive</h2>\n<p>" + std::string(had ? "Saved. Leave the password empty to keep it." : "Nothing is saved yet.")
      + "\n<form action=\"/share\"" + form + box("Server", "server", s.server) + box("Share", "share", s.share) + box("Name on Workbench", "volume", s.volume)
      + box("User", "user", s.user) + box("Password", "pass", "", true) + "<tr><td>Allow writing<td><input type=checkbox name=write value=yes" + (s.write ? " checked" : "")
@@ -690,10 +696,10 @@ void loop() {
   static int light = -1;
   if (millis() - asked > 100) { asked = millis(); up = WiFi.status() == WL_CONNECTED; }
   watchdog_hw->scratch[1] = upSeconds();
-  if (slip) { slipLoop(); relay.step(); }
+  if (slip) { slipLoop(); if (!pocket.busy()) relay.step(); if (relay.state == Relay::IDLE) pocket.step(); }      // one of them at a time
   if (onTrial && ((slip && router.out > 5) || upSeconds() > 60)) provedGood();
   if (restartAt && millis() - restartAt > 2500) { LittleFS.remove("/back"); LittleFS.end(); rp2040.reboot(); }
-  if (hubJob && relay.state == Relay::IDLE && millis() - hubAt > 3000) { hubWork(); return; }        // two secure connections do not fit in the memory
+  if (hubJob && relay.state == Relay::IDLE && !pocket.busy() && millis() - hubAt > 3000) { pocket.rest(); hubWork(); return; }        // two secure connections do not fit in the memory
   if (newWifi && millis() - newWifiAt > 3000) { tryNewWifi(); return; }
   if (slip) ;
   else if (Serial.available()) fromAmiga();

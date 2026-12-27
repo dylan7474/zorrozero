@@ -171,7 +171,7 @@ struct Router {
     }
     if (p[8] <= 1) { timeExceeded(p, hl); return; }
     if (proto == TCP ? total < hl + 20 : proto == ICMP ? t[0] != 8 : proto != UDP) return;
-    if (toSelf && same(p + 16, gw) && proto == TCP && get(t + 2) == 80) { toSelf(p, hl, total); return; }
+    if (toSelf && same(p + 16, gw) && proto == TCP && (get(t + 2) == 80 || get(t + 2) == 7800)) { toSelf(p, hl, total); return; }
     if (!me[0]) return;                                                 // no Wi-Fi yet
     uint8_t *c = l4check(t, proto), *pseudo = proto == ICMP ? nullptr : c, *port = proto == ICMP ? t + 4 : t;
     uint16_t pport = proto == ICMP ? 0 : get(t + 2);
