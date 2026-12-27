@@ -7,6 +7,7 @@
 #include "slim.h"
 #include "pngif.h"
 #include "jpegsmall.h"
+#include "gunzip.h"
 
 struct Relay {
   struct Net {                                // the connection to a website
@@ -27,7 +28,15 @@ struct Relay {
   bool chunked = false, slimming = false, tried = false; uint32_t left = 0, last = 0, pages = 0; bool counted = false; int chunk = 0; std::string size;
   Slim slim; bool slimEnded = false;
   std::unique_ptr<PngGif> png; std::string heads; bool all = false;      // a PNG on its way to becoming a GIF; heads waits until we know it can be done
-  std::unique_ptr<JpegSmall> photo; bool small = true, simple = true; uint32_t photos = 0;      // a JPEG on its way to becoming smaller; small, simple: the switches on the settings page
+  std::unique_ptr<JpegSmall> photo; bool small = true, simple = true, tall = true; uint32_t photos = 0;      // a JPEG on its way to becoming smaller; small, simple, tall (the dots of the screen): the switches on the settings page
+  /* a page that comes packed */
+  Gunzip *gz = nullptr; bool unpacking = false; std::string packed; static Relay *me;
+  static bool page(const std::string &path) {              // does this look like a page? A file to keep must come as it is
+    std::string p = path.substr(0, path.find('?')); p.erase(0, p.rfind('/') + 1); const size_t d = p.rfind('.'); if (d == std::string::npos) return true;
+    std::string e; for (char c : p.substr(d + 1)) e += (char)tolower((uint8_t)c);
+    static const char *P[] = { "html", "htm", "php", "asp", "aspx", "jsp", "shtml", "xhtml", "cgi", "pl" }; for (auto x : P) if (e == x) return true; return e.empty() || e.size() > 5;
+  }
+  void unzipped() { free(gz); gz = nullptr; unpacking = false; empty(packed); }
   Relay(Net &n, Web &w, uint32_t (*clock)()) : net(n), web(w), now(clock) {}
 
   bool isSecure(const std::string &h) { for (auto &s : secure) if (s == h) return true; return false; }
@@ -56,14 +65,16 @@ struct Relay {
   }
 
   void send(const std::string &d) { web.feed(job.id, d); }
-  void end() { png.reset(); photo.reset(); empty(heads); all = busy = false; net.close(); web.finish(job.id); empty(job); empty(got); empty(line); state = IDLE; }
+  void end() { unzipped(); png.reset(); photo.reset(); empty(heads); all = busy = false; net.close(); web.finish(job.id); empty(job); empty(got); empty(line); state = IDLE; }
   void sorry(const char *what, const char *more) {
     send("HTTP/1.0 502 Sorry\r\nContent-Type: text/html\r\n\r\n<html><head><title>Sorry</title></head><body><h1>" + std::string(what) + "</h1>\n<p>" + html(job.host) + "\n<p>" + more + "\n<p><small>This message is from your Pico.</small></body></html>\n");
     end();
   }
 
   bool connect() {                            // and asks. With http first, unless we know better
-    if (!net.open(job.host, job.port, job.tls)) {
+    if (job.method != "HEAD" && page(job.path)) { if (!gz && net.memory() > 38000 + 46000) gz = Gunzip::make(32768); if (gz) gz->open(); } else unzipped();       // room for it and for a secure connection
+    bool on = net.open(job.host, job.port, job.tls); if (!on && gz) { unzipped(); on = net.open(job.host, job.port, job.tls); }               // perhaps it was the memory
+    if (!on) {
       net.close();
       if (!job.tls && job.port == 80 && !tried) { tried = true; job.tls = true; job.port = 443; return connect(); }
       return false;
@@ -76,7 +87,7 @@ struct Relay {
       bool skip = l.empty(); for (auto n : NO) skip |= starts(l, n);
       if (!skip) r += l + "\r\n";
     }
-    r += "Accept: text/html, text/plain, image/gif, image/jpeg, image/png;q=0.8, */*;q=0.1\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
+    r += "Accept: text/html, text/plain, image/gif, image/jpeg, image/png;q=0.8, */*;q=0.1\r\nAccept-Encoding: " + std::string(gz ? "gzip" : "identity") + "\r\nConnection: close\r\n";
     if (job.method == "POST") r += "Content-Length: " + std::to_string(job.body.size()) + "\r\n";
     if (!net.write(r + "\r\n" + job.body)) { net.close(); return false; }
     state = HEAD; got.clear(); line.clear(); last = now(); return true;
@@ -101,21 +112,23 @@ struct Relay {
         if (host == job.host && path == job.path && tls == job.tls && port == job.port && code != 304 && Web::field(h, "Set-Cookie:").empty()) { sorry("This page keeps sending us round in circles", "It may need a newer browser."); return false; }
       }
     }
-    if (!enc.empty() && !has(enc, "identity")) { sorry("The page came packed", "The Pico cannot unpack this one."); return false; }
+    unpacking = gz && has(enc, "gzip"); if (!unpacking) unzipped();
+    if (!unpacking && !enc.empty() && !has(enc, "identity")) { sorry("The page came packed", "The Pico cannot unpack this one."); return false; }
     if (has(type, "image/webp") || has(type, "image/avif") || has(type, "image/svg")) { send("HTTP/1.0 415 Not for the Amiga\r\nContent-Type: text/plain\r\n\r\nA kind of picture the Amiga does not know.\n"); end(); return false; }
     /* only for AWeb: its own PNG decoder needs a maths chip. Newer browsers show PNG by themselves, and better */
-    if (code == 200 && job.method == "GET" && has(type, "image/png") && has(Web::field(job.head, "User-Agent:"), "AWeb")) { png.reset(new PngGif); if (simple) png->wide = Slim::BOX; }
-    if (small && code == 200 && job.method == "GET" && has(type, "image/jp")) photo.reset(new JpegSmall);
+    if (code == 200 && job.method == "GET" && has(type, "image/png") && !unpacking && has(Web::field(job.head, "User-Agent:"), "AWeb")) { png.reset(new PngGif); if (simple) png->wide = Slim::BOX; }
+    if (small && code == 200 && job.method == "GET" && has(type, "image/jp") && !unpacking) photo.reset(new JpegSmall);
     slimming = has(type, "text/html") || has(type, "application/xhtml"); slim = Slim(); slimEnded = false;
     slim.utf8 = !has(type, "charset=iso-8859") && !has(type, "charset=windows-125");
     std::string len = Web::field(h, "Content-Length:"), o = "HTTP/1.0 " + h.substr(9, h.find("\r\n") - 9) + "\r\nConnection: close\r\n";
     chunked = has(Web::field(h, "Transfer-Encoding:"), "chunked"); counted = !chunked && !len.empty(); left = counted ? strtoul(len.c_str(), nullptr, 10) : 0; chunk = 0; size.clear();
     if (slimming) o += "Content-Type: text/html\r\n"; else if (png) o += "Content-Type: image/gif\r\n"; else if (!type.empty()) o += "Content-Type: " + type + "\r\n";
     if (photo && counted && left < 6000) photo.reset();                    // small enough
+    if (photo) photo->flat = tall; if (slimming) slim.tall = tall;
     if (slimming && simple && !job.whole && code == 200) { slim.simple = true; slim.site = "http://" + job.host + (job.port == 80 || job.port == 443 ? "" : ":" + std::to_string(job.port)); if (job.method == "GET") slim.address = slim.site + job.path; }
     if (photo && simple) photo->wide = photo->high = Slim::BOX;
-    if (photo) { static Relay *me; me = this; photo->length = left; photo->spare = SPARE; photo->memory = [] { return me->net.memory(); }; }
-    if (counted && !slimming && !png && !photo) o += "Content-Length: " + len + "\r\n";
+    if (photo) { me = this; photo->length = left; photo->spare = SPARE; photo->memory = [] { return me->net.memory(); }; }
+    if (counted && !slimming && !png && !photo && !unpacking) o += "Content-Length: " + len + "\r\n";
     for (size_t p = h.find("\r\n"); p != std::string::npos && p + 2 < h.size();) {
       size_t e = h.find("\r\n", p + 2); std::string l = h.substr(p + 2, e == std::string::npos ? e : e - p - 2); p = e;
       static const char *YES[] = { "location:", "set-cookie:", "last-modified:", "expires:", "www-authenticate:", "refresh:", "content-disposition:" };
@@ -150,9 +163,22 @@ struct Relay {
     std::string o; const int way = photo->way; JpegSmall::Result r = photo->run(o, all); if (!way && photo->way > 0) photos++; if (o.size()) send(o); last = now();
     busy = r == JpegSmall::AGAIN; if (!busy && (r != JpegSmall::HUNGRY || all)) end();
   }
-  void over() { if (state == BODY && slimming && !slimEnded) { slimEnded = true; std::string o; slim.end(o); if (o.size()) send(o); } if ((png || photo) && !all) all = busy = true; else end(); }          // the website has sent everything
+  void unpack() {                             // a little of the page
+    std::string o; int k = Gunzip::AGAIN; me = this; static std::string *into; into = &o; last = now();
+    for (int i = 0; i < 8 && k == Gunzip::AGAIN && o.size() < 700; i++) {
+      const int n = std::min<int>(gz->room(), packed.size()); gz->put((const uint8_t *)packed.data(), n); packed.erase(0, n);
+      k = gz->run([](const uint8_t *d, int n) { if (me->slimming) me->slim.add((const char *)d, n, *into); else into->append((const char *)d, n); }, 250, all && packed.empty());
+      if (k == Gunzip::HUNGRY && !packed.empty()) k = Gunzip::AGAIN;
+    }
+    if (o.size()) send(o); busy = k == Gunzip::AGAIN; if (busy || (k == Gunzip::HUNGRY && !all)) return;
+    if (k != Gunzip::DONE && slimming) send("\n<p>The page stopped here.");
+    closing(); end();
+  }
+  void closing() { if (slimming && !slimEnded) { slimEnded = true; std::string o; slim.end(o); if (o.size()) send(o); } }
+  void over() { if ((png || photo || unpacking) && !all) all = busy = true; else { if (state == BODY) closing(); end(); } }          // the website has sent everything
 
   void pass(const char *d, size_t n) {
+    if (unpacking) { packed.append(d, n); busy = true; return; }
     if (png) { png->feed((const uint8_t *)d, n); busy = true; return; }
     if (photo) { photo->feed(d, n); busy = true; return; }
     if (!slimming) { send(std::string(d, n)); return; } std::string o; slim.add(d, n, o); send(o); }
@@ -180,7 +206,7 @@ struct Relay {
     int room = web.room(job.id);
     if (room < 0) { end(); return; }
     if (room < 1500) { last = now(); return; }                             // the Amiga has enough to read for now
-    if (state == BODY && busy) { if (png) picture(); else smaller(); return; }
+    if (state == BODY && busy) { if (unpacking) unpack(); else if (png) picture(); else smaller(); return; }
     uint8_t b[1024]; int n = net.read(b, sizeof b);
     if (n < 0) { if (state == HEAD) sorry("The website hung up", "Try again."); else over(); return; }
     if (!n) { if (now() - last > 25000) { if (state == HEAD) sorry("The website takes too long", "Try again later."); else over(); } return; }
@@ -205,3 +231,4 @@ struct Relay {
     }
   }
 };
+inline Relay *Relay::me = nullptr;

@@ -7,7 +7,7 @@
 static std::string read(const char *f) { std::string s; FILE *h = fopen(f, "rb"); if (!h) { printf("no %s\n", f); exit(1); } char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, h)) > 0) s.append(b, n); fclose(h); return s; }
 static size_t most;
 static std::string run(const std::string &s, int piece, int &way, int *end = nullptr, bool tell = true, size_t (*mem)() = nullptr) {
-  JpegSmall j; if (tell) j.length = s.size(); j.memory = mem; j.spare = 7000; std::string out; size_t at = 0; int idle = 0; const size_t base = mallinfo2().uordblks;
+  JpegSmall j; if (getenv("FLAT")) { j.flat = true; j.wide = j.high = 320; } if (tell) j.length = s.size(); j.memory = mem; j.spare = 7000; std::string out; size_t at = 0; int idle = 0; const size_t base = mallinfo2().uordblks;
   for (;;) { std::string o; auto r = j.run(o, at >= s.size()); out += o; o = std::string(); size_t now = mallinfo2().uordblks - base - out.capacity(); if (now < 1u << 30 && now > most) most = now;
     if (r == JpegSmall::DONE || r == JpegSmall::BAD) { way = j.way; if (end) *end = r; return out; }
     if (r == JpegSmall::HUNGRY) { size_t k = s.size() - at < (size_t)piece ? s.size() - at : piece; j.feed(s.data() + at, k); at += k; idle = 0; } else if (++idle > 100000) { printf("FAIL it hangs\n"); exit(1); } }

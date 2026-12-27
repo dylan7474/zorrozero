@@ -1,4 +1,4 @@
-/* g++ -O1 -fsanitize=address,undefined -o lt relay-test.cpp -lssl -lcrypto && PNG=any.png ./lt          the relay with a pretend website, over a bad line
+/* g++ -O1 -fsanitize=address,undefined -o lt relay-test.cpp -lssl -lcrypto -lz && JPG=any.jpg PNG=any.png ./lt          the relay with a pretend website, over a bad line
    ./lt http://en.wikipedia.org/wiki/Amiga        fetches a real page the way the Pico does (TLS 1.2 only) and prints it
    ./lt serve 7000        plays the Pico for an emulator: SLIP on a TCP port
    ./lt proxy 7080        only the relay, for a browser on 127.0.0.1: every byte still goes through web.h as packets */
@@ -15,6 +15,7 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <openssl/ssl.h>
+#include <zlib.h>
 #include "../pico/pico-modem/router.h"
 #include "../pico/pico-modem/relay.h"
 typedef std::vector<uint8_t> Pkt;
@@ -174,7 +175,7 @@ int main(int n, char **v) {
   fake.closed80 = true; chk(ask("http://c.b/") && fake.tls && body(got).size() > 50, "a site that only has https"); fake.closed80 = false;
   fake.down = true; chk(ask("http://d.b/") && got.find("502") != std::string::npos && got.find("d.b") != std::string::npos, "a site that is down gets a message"); fake.down = false;
   fake.tlsAnswer = fake.answer = "HTTP/1.1 301 M\r\nLocation: https://loop.b/\r\n\r\n"; chk(ask("http://loop.b/") && got.find("circles") != std::string::npos, "does not go round for ever");
-  fake.answer = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nxx"; chk(ask("http://z.b/") && got.find("packed") != std::string::npos, "a packed page gets a message");
+  fake.answer = "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\n\r\nxx"; chk(ask("http://z.b/") && got.find("packed") != std::string::npos, "a packed page gets a message");
   fake.answer = "HTTP/1.1 200 OK\r\n\r\nok"; chk(ask("http://f.b/form", 0, "POST", "a=1&b=2") && fake.asked.find("\r\n\r\na=1&b=2") != std::string::npos && fake.asked.find("Content-Length: 7") != std::string::npos && body(got) == "ok", "a form is sent on");
   chk(ask("http://10.77.0.1/s") && got.find("own page /s") != std::string::npos && ask("http://10.77.0.1") && got.find("own page /") != std::string::npos, "the settings page still works through the proxy");
   fake.answer = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nX: " + std::string(30000, 'y') + "\r\nContent-Type: text/plain\r\n\r\nok"; chk(ask("http://h.b/") && body(got) == "ok" && got.size() < 200, "a heading of 30 KB");
@@ -221,6 +222,17 @@ int main(int n, char **v) {
   fake.answer = ""; chk(ask("http://e.b/") && got.find("hung up") != std::string::npos, "a site that says nothing");
   good = 0; for (int i = 0; i < 20000; i++) { Slim s; std::string x, r; const char *w[] = { "<", ">", "\"", "'", "=", "/", "script", "<!--", "-->", " ", "a", "\xc3", "\xa9", "\xf0", "img src", "</", "https://", "style" }; for (int k = rand() % 60; k--;) x += w[rand() % 18]; s.add(x.data(), x.size(), r); good += r.size() < 2000; }
   chk(good == 20000, "20,000 pages of rubbish");
+  { auto gz = [](const std::string &x) { z_stream z = {}; deflateInit2(&z, 6, 8, 31, 9, 0); std::string o(x.size() + 1000, 0); z.next_in = (Bytef *)x.data(); z.avail_in = x.size(); z.next_out = (Bytef *)&o[0]; z.avail_out = o.size(); deflate(&z, Z_FINISH); o.resize(z.total_out); deflateEnd(&z); return o; };
+    std::string l = "<!doctype html><title>Z</title><body><nav>Menu</nav>"; for (int i = 0; i < 2500; i++) l += "<div class='x" + std::to_string(i * 7919 % 10007) + "'><p>line " + std::to_string(i * 7919 % 10007) + " <a href=https://z.b/p" + std::to_string(i) + ">go</a></p></div>"; const std::string z = gz(l), h = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n", e = h + "Content-Encoding: gzip\r\n", len = "Content-Length: " + std::to_string(z.size()) + "\r\n\r\n";
+    fake.answer = h + "\r\n" + l; ask("http://y.b/"); const std::string want = body(got); int n = 0; chk(want.size() > 50000 && fake.asked.find("Encoding: gzip") != l.npos, "asks for packed pages");
+    for (int i = 0; i < 9; i++) { fake.answer = i % 3 == 0 ? e + len + z : i % 3 == 1 ? e + "\r\n" + z : e + "Transfer-Encoding: chunked\r\n\r\n" + chunks(z); n += ask("http://y.b/", i) && body(got) == want && got.find("Content-Length") == l.npos && !relay->gz; } chk(n == 9, "a packed page, 9 ways: the same text"); if (n != 9) printf("     %d, %zu of %zu\n", n, body(got).size(), want.size());
+    fake.answer = e + "\r\n" + z.substr(0, z.size() / 2); chk(ask("http://y.b/") && got.find("line") != l.npos && got.find("stopped here") != l.npos && !relay->gz, "half a packed page says so");
+    n = 0; for (int i = 0; i < 100; i++) { std::string q = z; for (int k = 3; k--;) q[rand() % (i & 1 ? 300 : q.size())] = rand(); fake.answer = e + "\r\n" + q; n += ask("http://y.b/") && !relay->gz; } chk(n == 100, "100 spoiled packed pages");
+    fake.answer = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n\r\n" + gz(l); chk(ask("http://y.b/list.php") && body(got) == l, "packed text");
+    fake.free = 80000; fake.answer = h + "\r\n" + l; chk(ask("http://y.b/") && body(got) == want && fake.asked.find("Encoding: identity") != l.npos, "too little memory: asks for a plain page"); fake.free = 1000000;
+    n = 0; for (auto u : { "a.lha", "a.tar.gz", "a.jpg?x=1", "A.ADF", "x/b.txt" }) { ask(std::string("http://y.b/") + u); n += fake.asked.find("Encoding: identity") != l.npos; } for (auto u : { "", "a", "a/", "a.html", "a.php?f=x.lha", "wiki/St._Albans" }) { ask(std::string("http://y.b/") + u); n += fake.asked.find("Encoding: gzip") != l.npos; } chk(n == 11, "files come as they are, pages packed");
+    auto t = [](std::string p) { Slim s; s.tall = s.simple = true; std::string o; s.add(p.data(), p.size(), o); return o; };
+    chk(t("<img height=101 src=a.jpg width=200><img src=b.gif height=50>") == "<img width=\"200\" src=\"a.jpg\" height=\"51\"><img src=\"b.gif\" height=\"50\">" && t("<!doctype html><body><img src=a.png width=640 height=640>").find("width=320 height=160") != l.npos, "tall dots: photos half as high"); }
   { auto sim = [](const std::string &p, int piece = 100000, bool want = true) { Slim s; s.simple = want; s.site = "http://a.b"; s.address = "http://a.b/p?x=1&y=2"; std::string o; for (size_t i = 0; i < p.size(); i += piece) s.add(p.data() + i, std::min<size_t>(piece, p.size() - i), o); s.letters = 1000; s.end(o); size_t k = o.find("<hr>"); return k == o.npos ? o : o.substr(k + 4); };
     auto is = [&](const std::string &in, const std::string &out, const char *what) { const std::string p = "<!DOCTYPE html>\n<body>" + in, r = sim(p), q = sim(p, 1); chk(r == out && q == out, what); if (r != out || q != out) printf("     %s\n     %s\n", r.c_str(), q.c_str()); };
     is("<div><div>One <b>two</b> three</div></div><div></div><div>four</div>", "One <b>two</b> three<br>four", "simple: empty boxes go, the others become new lines");

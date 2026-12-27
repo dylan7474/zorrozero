@@ -60,7 +60,7 @@ struct Slim {
   }
   /* ---- simple pages ---- */
   enum { PHOTOS = 12, BOX = 320 };            // so many photos on a page, and this wide or high at most
-  bool simple = false, on = false; std::string site, address;            // http://its.name, and where the whole page is
+  bool simple = false, on = false, tall = false; std::string site, address;            // http://its.name, and where the whole page is
   struct Held { std::string name, text; bool block; }; std::vector<Held> held;       // opened, but nothing in it yet: when it stays empty it never goes out
   std::string gone; int depth = 0, photos = 0, brk = 0; bool heading = false, gap = false, start = true, noted = false, title = false, link = false, inMain = false; uint32_t letters = 0;
   static bool in(const std::string &n, const char *list) { return !n.empty() && strstr(list, (" " + n + " ").c_str()); }
@@ -131,7 +131,8 @@ struct Slim {
       if (!lazy.empty() && (src.empty() || !strncasecmp(src.c_str(), "data:", 5))) src = lazy;
       if (src.empty() || !strncasecmp(src.c_str(), "data:", 5) || src.find(".svg") != std::string::npos || (w && w < 40) || (h && h < 40)) return;
       address1(src); if (++photos > PHOTOS) { if (!link) { content(o); o += "<a href=\"" + src + "\">[photo]</a>"; } return; }
-      if (w > BOX || h > BOX) { const int f = w > h ? w : h; if (w) w = (w * BOX + f / 2) / f; if (h) h = (h * BOX + f / 2) / f; if (!w) w = 0; }
+      if (w > BOX || h > BOX) { const int f = w > h ? w : h; if (w) w = (w * BOX + f / 2) / f; if (h) h = (h * BOX + f / 2) / f; }
+      if (tall && h > 1) h = (h + 1) / 2;          // the dots of the screen are twice as tall as wide
       if (alt.size() > 40) { size_t k = alt.rfind(' ', 40); alt = alt.substr(0, k == std::string::npos ? 40 : k) + "..."; k = alt.rfind('&'); if (k != std::string::npos && alt.find(';', k) == std::string::npos) alt.erase(k); }
       content(o); o += "<img src=\"" + src + "\"" + (w > 0 ? " width=" + std::to_string(w) : "") + (h > 0 ? " height=" + std::to_string(h) : "") + (alt.empty() ? "" : " alt=\"" + alt + "\"") + ">"; return;
     }
@@ -197,7 +198,7 @@ struct Slim {
     if (name.find('-') != std::string::npos) return;                       // home-made tags
     if (name == "meta" && tag.find("efresh") == std::string::npos) return;
     if (shut) { o += "</" + name + ">"; return; }
-    std::string r = "<" + name, lazy, src; bool anchor = false;
+    std::string r = "<" + name, lazy, src, high; bool anchor = false;
     while (p < n) {
       while (p < n && (isspace((uint8_t)tag[p]) || tag[p] == '/')) p++;
       std::string a, v; bool has = false;
@@ -212,6 +213,7 @@ struct Slim {
       plainHttp(v);
       if (name == "img" && (is(a, "data-src") || is(a, "data-original") || is(a, "data-lazy-src"))) { lazy = v; continue; }
       if (name == "img" && is(a, "src")) { src = v; continue; }
+      if (tall && name == "img" && is(a, "height")) { high = v; continue; }
       if (is(a, "id") && has && name != "input" && name != "a") { o += "<a name=\"" + v + "\"></a>"; anchor = true; continue; }
       if (drop(a, name)) continue;
       r += " " + a; if (has) r += "=\"" + v + "\"";
@@ -220,7 +222,7 @@ struct Slim {
     if (name == "img") {
       if (!lazy.empty() && (src.empty() || !strncasecmp(src.c_str(), "data:", 5))) src = lazy;
       if (src.empty() || !strncasecmp(src.c_str(), "data:", 5) || src.find(".svg") != std::string::npos) return;
-      r += " src=\"" + src + "\"";
+      r += " src=\"" + src + "\""; if (!high.empty()) { const int h = atoi(high.c_str()); const bool jpeg = src.find(".jp") != std::string::npos || src.find(".JP") != std::string::npos; r += " height=\"" + (jpeg && h > 1 && high.find('%') == std::string::npos ? std::to_string((h + 1) / 2) : high) + "\""; }
     }
     o += r + ">";
   }
