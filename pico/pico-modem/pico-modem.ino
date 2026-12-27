@@ -32,7 +32,7 @@
 #include "pocket.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "11, built " __DATE__ " " __TIME__;
+const char VERSION[] = "12, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 

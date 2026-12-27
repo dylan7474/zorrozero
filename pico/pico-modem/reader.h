@@ -7,8 +7,8 @@
 #include <stdio.h>
 #include <ctype.h>
 #include "widths.h"
-#define POOL 20000                              /* the addresses of the page's links and fields */
-#define LINKS 900
+#define POOL 34000                              /* the addresses of the page's links and fields */
+#define LINKS 1500
 #define OUT 1400
 typedef void (*RdSend)(char type, const unsigned char *d, int n);
 struct Reader {
@@ -23,7 +23,7 @@ struct Reader {
     char ent[10]; int entn, u8, u8n;
     unsigned char word[200]; int wordn, space;
     unsigned char run[200]; int runn, runx, runf, runc, runl;      /* a piece of a line, all of one kind */
-    int x, y, lineh, indent, bold, big, cur, pre, quote, li, h0, anch; long read; int texts; int bullet, go, gone;      /* go: where the page proper begins; the menus above it are a scroll away */
+    int x, y, lineh, indent, bold, big, cur, pre, quote, li, h0, anch; long read; int texts; int bullet, cell, strip, flat, waslink, go, gone;      /* go: where the page proper begins; the menus above it are a scroll away */
 };
 static int rd_size(struct Reader *r, int css) { static const unsigned char s[19] = { 9,10,11,12,13,14,15,16,17,18,20,22,24,26,28,32,36,42,48 }; int want = css * r->zoom * (r->tall ? 13 : 10) / 1000, i, b = 0; for (i = 1; i < 19; i++) if (abs(s[i] - want) < abs(s[b] - want)) b = i; return b; }
 static const unsigned char rd_px[19] = { 9,10,11,12,13,14,15,16,17,18,20,22,24,26,28,32,36,42,48 };
@@ -51,7 +51,7 @@ static void rd_put(struct Reader *r)            /* a whole word: on this line or
 {
     if (r->bullet && r->wordn && r->wordn < 199) { static unsigned char keep[200]; int k = r->wordn; memcpy(keep, r->word, k); r->bullet = 0; r->word[0] = 134; r->wordn = 1; rd_put(r); r->space = 1; memcpy(r->word, keep, k); r->wordn = k; }      /* only when something follows it */
     int f = rd_font(r), w, sp, n = r->wordn, c = r->cur ? 34 : r->quote ? 9 : 1, k; r->wordn = 0; if (!n || r->y > 64000) return;
-    rd_start(r); w = rd_wid(f, r->word, n); sp = r->space && r->x > r->indent ? adv[f][0] : 0;
+    rd_start(r); r->cell = 0; r->waslink = r->cur; w = rd_wid(f, r->word, n); sp = r->space && r->x > r->indent ? adv[f][0] : 0;
     if (r->x + sp + w > r->w - 8 && r->x > r->indent) { rd_line(r); sp = 0; }
     for (k = n; k > 1 && r->x + rd_wid(f, r->word, k) > r->w - 8; k--);      /* longer than a line: cut */
     if (r->runn && (r->runf != f || r->runl != r->cur || r->runc != c || r->runn + k + 1 > 199)) { rd_run(r); }
@@ -65,7 +65,7 @@ static void rd_letter(struct Reader *r, int c)  /* in Unicode */
     static const unsigned short sig[] = { 0x2013,0x2014,0x2018,0x2019,0x201C,0x201D,0x2022,0x2026,0x20AC,0x2122,0x2039,0x203A,0x2192,0x2190,0x2212,0x2032,0x2033,0x2713,0x25B6,0x25BC,0x25B2,0xFB01,0xD7,0x25A0,0x25A1,0x25CB,0x25CF,0x2191,0x2193,0x2264,0x2265,0x2260 }; int i;
     if (r->intitle) { int n = strlen(r->title); if (n < 118 && (c > 32 || (n && r->title[n - 1] != ' '))) { r->title[n] = c <= 32 || c == 160 ? ' ' : c == 0x2013 || c == 0x2014 ? '-' : c < 127 || (c > 160 && c < 256) ? c : c == 0x2019 ? '\'' : '-'; r->title[n + 1] = 0; } return; }
     if (c == '\n' && r->pre) { rd_put(r); rd_start(r); if (r->x == r->indent) r->y += rd_rows(r, rd_font(r)); rd_line(r); return; }
-    if (c <= 32 || c == 160) { rd_put(r); r->space = 1; return; }
+    if (c <= 32 || c == 160) { rd_put(r); r->space = 1; r->waslink = 0; return; }
     if (c > 126) { for (i = 0; i < 32 && sig[i] != c; i++); if (i < 32) c = 128 + i; else if (c < 161 || (c >= 0x200B && c <= 0x200F) || c == 0xAD || c == 0xFEFF || c >= 0xE000) return; else if (c > 255) c = '?'; }
     if (r->wordn > 190) rd_put(r);
     r->word[r->wordn++] = c;
@@ -102,6 +102,13 @@ static int rd_keep(struct Reader *r, char kind, const char *a, const char *b, co
     r->link[r->nlinks++] = r->pooln; r->pool[r->pooln] = kind; sprintf(r->pool + r->pooln + 1, "%s%s%s", a, b, c); r->pooln += n; return r->nlinks;
 }
 static int rd_is(struct Reader *r, const char *list) { char k[16]; snprintf(k, sizeof(k), " %s ", r->tag); return strstr(list, k) != 0; }
+/* The class of a tag. Some things are only for the programs that read a page aloud, or for people who edit it; `strip` = a row of small facts */
+static void rd_class(struct Reader *r)
+{
+    static const char *const off[] = { "visually-hidden", "visuallyhidden", "sr-only", "screen-reader-text", "noprint", "mw-editsection", "mw-ref", "vector-dropdown", "mw-jump-link", 0 }; const char *p = r->val; int n, i;
+    for (; *p; p += n) { while (*p == ' ' || *p == '\n') p++; n = strcspn(p, " \n"); for (i = 0; off[i]; i++) if (n == (int)strlen(off[i]) && !strncmp(p, off[i], n)) r->hidden = 1; }
+    if (strstr(r->val, "MetadataStripContainer")) r->strip = 1;
+}
 static void rd_field(struct Reader *r)
 {
     unsigned char *p; int id, w = r->w - 40 < 300 ? r->w - 40 : 300, h = r->tall ? 14 : 26, n = strlen(r->value); if (r->post || !*r->action || !*r->name) return;
@@ -113,18 +120,21 @@ static void rd_tag(struct Reader *r)            /* a tag is complete */
 {
     int o = !r->close; char *t = r->tag;
     if (r->skip[0]) { if (!strcmp(t, r->skip)) { r->skipd += o ? 1 : -1; if (r->skipd <= 0) r->skip[0] = 0; } return; }
-    if (o && (rd_is(r, " script style svg noscript template iframe select button ") || (!strcmp(t, "nav") && r->go > 0 && r->y < r->go + r->ph) || (r->hidden && rd_is(r, " div span section nav ul p a li dialog aside ")))) { rd_put(r); strcpy(r->skip, t); r->skipd = 1; return; }
+    if (o && (rd_is(r, " script style svg noscript template iframe select button ") || (!strcmp(t, "nav") && r->go > 0 && r->y < r->go + r->ph) || (r->hidden && !rd_is(r, " input img br hr meta link source area base col embed wbr html body main ")))) { rd_put(r); strcpy(r->skip, t); r->skipd = 1; return; }
+    if (r->flat) { if (rd_is(r, " div p ")) { rd_put(r); return; } if (!strcmp(t, "li")) { rd_put(r); if (o && r->flat++ > 1) { r->space = 1; r->cur = 0; r->word[0] = 183; r->wordn = 1; rd_put(r); r->space = 1; } return; } if (rd_is(r, " ul ol ")) r->flat = 0; }
+    if (r->cell && rd_is(r, " div center p ")) { rd_put(r); if (r->cell) return; }                  /* the cell of a table is still empty */
     if (!strcmp(t, "title")) { r->intitle = o && !r->title[0] && !r->started; return; }
     if (!strcmp(t, "base") && o && *r->href) { rd_unent(r->href); rd_join(r->base, sizeof(r->base), r->url, r->href); return; }
-    if (!strcmp(t, "a")) { rd_put(r); r->cur = 0; if (o && *r->href && strncmp(r->href, "javascript", 10) && strncmp(r->href, "mailto", 6)) { rd_unent(r->href); r->cur = rd_keep(r, 'L', r->href, "", ""); } return; }
+    if (!strcmp(t, "a")) { rd_put(r); r->cur = 0; if (o && r->waslink) r->space = 1; if (o && *r->href && *r->href != '#' && strncmp(r->href, "javascript", 10) && strncmp(r->href, "mailto", 6)) { rd_unent(r->href); r->cur = rd_keep(r, 'L', r->href, "", ""); } return; }
     if (t[0] == 'h' && t[1] >= '1' && t[1] <= '6' && !t[2]) { rd_block(r, 12); if (o && t[1] == '1' && !r->go) r->go = r->y; r->big = o ? t[1] == '1' ? 28 : t[1] == '2' ? 22 : t[1] == '3' ? 18 : 16 : 0; if (!o) r->anch = -1; return; }
     if (rd_is(r, " b strong th ")) { rd_put(r); r->bold = o; if (!strcmp(t, "th")) r->space = 1; return; }
-    if (!strcmp(t, "td")) { rd_put(r); r->space = 1; return; }
+    if (!strcmp(t, "td")) { rd_put(r); r->space = 1; r->cell = o; return; }
+    if (!strcmp(t, "tr")) r->cell = 0;
     if (!strcmp(t, "br")) { rd_put(r); if (r->started) { if (r->x == r->indent) r->y += rd_rows(r, rd_font(r)); rd_line(r); } return; }
     if (!strcmp(t, "hr")) { unsigned char *p; rd_block(r, 6); if (!r->started) return; if (r->outn + 12 > OUT) rd_flush(r); p = r->out + r->outn; *p++ = 'B'; p16(&p, 8); p16(&p, r->y); p16(&p, r->w - 16); p16(&p, 1); *p++ = 11; r->outn = p - r->out; r->y += 7; r->anch = r->y; return; }
     if (!strcmp(t, "pre")) { rd_block(r, 8); r->pre = o; return; }
     if (!strcmp(t, "blockquote")) { rd_block(r, 8); r->quote = o; r->indent = r->x = o ? 28 : 8; return; }
-    if (rd_is(r, " ul ol dl ")) { rd_block(r, r->li ? 0 : 6); r->li += o ? 1 : -1; if (r->li < 0) r->li = 0; r->indent = r->x = 8 + 16 * (r->li > 4 ? 4 : r->li); return; }
+    if (rd_is(r, " ul ol dl ")) { rd_block(r, r->li ? 0 : 6); r->li += o ? 1 : -1; if (r->li < 0) r->li = 0; r->indent = r->x = 8 + 16 * (r->li > 4 ? 4 : r->li); r->flat = o && r->strip; return; }
     if (!strcmp(t, "li")) { rd_block(r, 2); r->bullet = o && r->li; return; }
     if (!strcmp(t, "form")) { r->action[0] = r->extra[0] = 0; r->post = !o; if (o) { static char a[256]; rd_unent(r->href); rd_join(a, sizeof(a), r->base, *r->href ? r->href : r->base); a[strcspn(a, "?#")] = 0; strcpy(r->action, a); strcpy(r->extra, "?"); if (tolower((unsigned char)r->type[0]) == 'p') r->post = 1; } rd_block(r, 4); return; }
     if (!strcmp(t, "input") && o) {
@@ -138,7 +148,7 @@ static void rd_attr(struct Reader *r)
 {
     r->attr[r->nattr] = 0; r->val[r->nval] = 0;
     if (!strcmp(r->attr, "href") || !strcmp(r->attr, "action")) strcpy(r->href, r->val); else if (!strcmp(r->attr, "name")) snprintf(r->name, sizeof(r->name), "%s", r->val); else if (!strcmp(r->attr, "type") || !strcmp(r->attr, "method")) { int i; snprintf(r->type, sizeof(r->type), "%s", r->val); for (i = 0; r->type[i]; i++) r->type[i] = tolower((unsigned char)r->type[i]); }
-    else if (!strcmp(r->attr, "value")) snprintf(r->value, sizeof(r->value), "%s", r->val); else if (!strcmp(r->attr, "hidden") || !strcmp(r->attr, "hreflang") /* the same page in another language: Wikipedia has 300 */ || (!strcmp(r->attr, "style") && (strstr(r->val, "display:none") || strstr(r->val, "display: none")))) r->hidden = 1;
+    else if (!strcmp(r->attr, "value")) snprintf(r->value, sizeof(r->value), "%s", r->val); else if (!strcmp(r->attr, "class")) rd_class(r); else if (!strcmp(r->attr, "hidden") || !strcmp(r->attr, "hreflang") /* the same page in another language: Wikipedia has 300 */ || (!strcmp(r->attr, "style") && (strstr(r->val, "display:none") || strstr(r->val, "display: none")))) r->hidden = 1;
     r->nattr = r->nval = 0;
 }
 enum { R_TEXT, R_OPEN, R_NAME, R_ATTR, R_EQ, R_VAL, R_BANG, R_COMMENT, R_ENT };
@@ -149,8 +159,8 @@ static void rd_feed(struct Reader *r, const char *d, int n)
         switch (r->st) {
         case R_TEXT: if (c == '<') { r->st = R_OPEN; r->ntag = r->close = 0; } else if (r->skip[0]) break; else if (c == '&') { r->st = R_ENT; r->entn = 0; } else rd_byte(r, c); break;
         case R_ENT: if (c == ';' || r->entn == 9 || !(isalnum(c) || c == '#')) { int e; r->ent[r->entn] = 0; r->st = R_TEXT; if ((e = rd_entity(r->ent))) { rd_letter(r, e); if (c != ';') goto again; } else { int i; rd_letter(r, '&'); for (i = 0; i < r->entn; i++) rd_letter(r, r->ent[i]); goto again; } } else r->ent[r->entn++] = c; break;
-        case R_OPEN: if (c == '/') { r->close = 1; r->st = R_NAME; } else if (c == '!' || c == '?') { r->st = R_BANG; r->q = 0; } else if (isalpha(c)) { r->st = R_NAME; goto again; } else { r->st = R_TEXT; if (!r->skip[0]) rd_letter(r, '<'); goto again; } r->href[0] = r->name[0] = r->type[0] = r->value[0] = 0; r->hidden = 0; r->nattr = r->nval = 0; break;
-        case R_NAME: if (r->ntag == 0 && !r->close) { r->href[0] = r->name[0] = r->type[0] = r->value[0] = 0; r->hidden = 0; r->nattr = r->nval = 0; }
+        case R_OPEN: if (c == '/') { r->close = 1; r->st = R_NAME; } else if (c == '!' || c == '?') { r->st = R_BANG; r->q = 0; } else if (isalpha(c)) { r->st = R_NAME; goto again; } else { r->st = R_TEXT; if (!r->skip[0]) rd_letter(r, '<'); goto again; } r->href[0] = r->name[0] = r->type[0] = r->value[0] = 0; r->hidden = r->strip = 0; r->nattr = r->nval = 0; break;
+        case R_NAME: if (r->ntag == 0 && !r->close) { r->href[0] = r->name[0] = r->type[0] = r->value[0] = 0; r->hidden = r->strip = 0; r->nattr = r->nval = 0; }
             if (isalnum(c) || c == '-') { if (r->ntag < 11) r->tag[r->ntag++] = tolower(c); } else { r->tag[r->ntag] = 0; r->st = R_ATTR; goto again; } break;
         case R_ATTR: if (c == '>') { if (r->nattr) rd_attr(r); r->st = R_TEXT; rd_tag(r); } else if (c == '=') { r->st = R_EQ; } else if (isspace(c) || c == '/') { if (r->nattr) rd_attr(r); } else if (r->skip[0] && (c == '"' || c == '\'')) break; else if (r->nattr < 11) r->attr[r->nattr++] = tolower(c); break;
         case R_EQ: if (isspace(c)) break; r->st = R_VAL; if (c == '"' || c == '\'') { r->q = c; break; } r->q = 0; goto again;
