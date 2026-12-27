@@ -32,7 +32,7 @@
 #include "pocket.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "16, built " __DATE__ " " __TIME__;
+const char VERSION[] = "17, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -565,6 +565,7 @@ std::string changeSettings(const std::string &path, const std::string &body) {
     hubStart(path == "/hub/check" ? HUB_CHECK : HUB_GET);
     return path == "/hub/check" ? "Asking GitHub. This page looks again by itself." : "Fetching the new version. This page looks again by itself. Leave the Amiga and the Pico on.";
   }
+  if (path == "/photos") { relay.small = v("small") == "yes"; return saveFile("/photos", relay.small ? "small\n" : "whole\n") ? "Saved." : "It could not be saved."; }
   if (path == "/speed") return setSpeed(v("speed").toInt() / 10) ? "Speed changed." : "That speed cannot be used.";
   return "";
 }
@@ -596,6 +597,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   if (pocket.pages) o += webText2("Skywave", String(pocket.pages) + " pages, the last one " + String(pocket.lastKB) + " KB in " + String(pocket.lastMs / 1000.0, 1) + " s" + (pocket.picsDone ? "; " + String(pocket.picsDone) + " pictures, the last one in " + String(pocket.picMs / 1000.0, 1) + " s" : ""));
   auto times = [](const Pocket::Times &t) { auto s = [](uint32_t ms) { return String(ms / 1000.0, 1); }; uint32_t w = t.work / 1000, k = t.open + w + t.room; return s(t.all) + " s = connecting " + s(t.open) + ", sums " + s(w) + ", cable full " + s(t.room) + ", waiting for the website " + s(t.all > k ? t.all - k : 0); };
   if (pocket.pages) o += webText2("Last page", times(pocket.pageT)); if (pocket.picsDone) o += webText2("Last photo", times(pocket.picT));
+  if (relay.photos) o += webText2("Photos made smaller", String(relay.photos));
   if (pocket.picsLost) o += webText2("Photos that failed", String(pocket.picsLost) + ", the last one: " + String(pocket.lostWhy.c_str()));
   o += "</table>\n<h2>Network drive</h2>\n<p>" + std::string(had ? "Saved. Leave the password empty to keep it." : "Nothing is saved yet.")
      + "\n<form action=\"/share\"" + form + box("Server", "server", s.server) + box("Share", "share", s.share) + box("Name on Workbench", "volume", s.volume)
@@ -605,7 +607,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   o += "<h2>Wi-Fi</h2>\n<form action=\"/wifi\"" + form + box("Network", "ssid", ssid) + box("Password", "pass", "", true) + "<tr><td><td><input type=submit value=\"Change the Wi-Fi\"></table></form>\n";
   o += "<h2>Speed</h2>\n<form action=\"/speed\"" + form + "<tr><td>Most bits a second to the Amiga<td><select name=speed>";
   for (int v : { 9600, 19200, 38400, 57600, 115200, 230400, 115200 }) o += "<option" + std::string((uint32_t)v == cps * 10 ? " selected" : "") + ">" + std::to_string(v);
-  o += "</select>\n<tr><td><td><input type=submit value=\"Change the speed\"></table></form>\n<h2>Updates</h2>\n<p>";
+  o += "</select>\n<tr><td><td><input type=submit value=\"Change the speed\"></table></form>\n<h2>Photos in other browsers</h2>\n<form action=\"/photos\"" + form + "<tr><td>Make photos smaller, so that they come faster<td><input type=checkbox name=small value=yes" + (relay.small ? " checked" : "") + ">\n<tr><td><td><input type=submit value=\"Save\"></table></form>\n<h2>Updates</h2>\n<p>";
   if (hubJob == HUB_GET && hubGot) o += "Fetching: " + std::to_string(hubGot / 1024) + " of " + std::to_string(offer.size / 1024) + " KB";
   else o += hubJob ? "Asking GitHub..." : hubNews.length() ? webText(hubNews) : "New versions of the Pico's program are on GitHub.";
   if (!hubJob && !restartAt) {
@@ -694,6 +696,8 @@ void setup() {
   loadWifi();
   File f = LittleFS.open("/speed", "r");
   if (f) { long v = f.readStringUntil('\n').toInt(); if (v >= 30 && v <= 11520) cps = v; f.close(); }
+  f = LittleFS.open("/photos", "r");
+  if (f) { relay.small = f.readStringUntil('\n') != "whole"; f.close(); }
   joinWifi(15000);
   // no greeting here: the A1200 echoes it back before Dial opens the port, and it spoiled the first command
 }

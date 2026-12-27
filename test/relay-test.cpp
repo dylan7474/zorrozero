@@ -149,6 +149,7 @@ static int proxy(int port) {
 }
 int main(int n, char **v) {
   web.other = other; std::string got;
+  if (getenv("WHOLE")) relayReal.small = false;                        // photos as they are
   if (n > 2 && !strcmp(v[1], "serve")) return serve(atoi(v[2]));
   if (n > 2 && !strcmp(v[1], "proxy")) return proxy(atoi(v[2]));
   if (n > 1) {
@@ -189,6 +190,18 @@ int main(int n, char **v) {
     fake.free = 6000; fake.answer = h + "\r\n" + p; chk(ask("http://p.b/a.png") && got.find(" 415 ") != std::string::npos, "too little memory: no picture, no crash"); fake.free = 1000000;
     chk(visit(3333, "GET http://p.b/a.png HTTP/1.0\r\nUser-Agent: Amelinium/2.0\r\n\r\n", got, 0, 536, 4096, 300) && body(got) == p, "another browser gets the PNG itself");
   } else chk(false, "PNG=file.png is not set");
+  if (FILE *f = fopen(getenv("JPG") ? getenv("JPG") : "", "rb")) {
+    std::string p, g; char b[4096]; size_t k; while ((k = fread(b, 1, sizeof b, f)) > 0) p.append(b, k); fclose(f); const std::string h = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n", n = "Content-Length: " + std::to_string(p.size()) + "\r\n\r\n";
+    fake.answer = h + n + p; chk(ask("http://p.b/a.jpg"), "a photo"); g = body(got); good = 0; const uint32_t before = relay->photos;
+    chk(g.size() < p.size() * 3 / 4 && g.size() > 1500 && !g.compare(0, 2, "\xff\xd8") && !g.compare(g.size() - 2, 2, "\xff\xd9") && got.find("Content-Length") == got.npos && got.find("Content-Type: image/jpeg") != got.npos, "is made smaller"); printf("     %zu -> %zu\n", p.size(), g.size());
+    for (int i = 0; i < 12; i++) { fake.answer = i % 3 == 0 ? h + n + p : i % 3 == 1 ? h + "\r\n" + p : h + "Transfer-Encoding: chunked\r\n\r\n" + chunks(p); good += ask("http://p.b/" + std::to_string(i) + ".jpg", i) && body(got) == g; } chk(good == 12 && relay->photos == before + 12, "12 ways, with up to 11% lost: always the same");
+    fake.answer = h + n + p.substr(0, p.size() / 2); chk(ask("http://p.b/h.jpg") && body(got).size() > 1500 && body(got).substr(0, 700) == g.substr(0, 700) && !body(got).compare(body(got).size() - 2, 2, "\xff\xd9"), "half a photo is still a picture");
+    fake.free = 6000; fake.answer = h + n + p; chk(ask("http://p.b/a.jpg") && body(got).size() > g.size() && !body(got).compare(0, 2, "\xff\xd8"), "too little memory: the photo comes as it was"); fake.free = 1000000;
+    relay->small = false; chk(ask("http://p.b/a.jpg") && body(got) == p, "switched off: untouched"); relay->small = true;
+    fake.answer = h + "\r\n" + p.substr(0, 2) + std::string("\xff\xc2\0\x0b\x08\0\x40\0\x40\1\1\x11\0", 13) + raw.substr(0, 20000); chk(ask("http://p.b/a.jpg") && body(got) == fake.answer.substr(h.size() + 2), "a progressive one: untouched");
+    fake.answer = h + "\r\nnot a picture"; chk(ask("http://p.b/a.jpg") && body(got) == "not a picture", "a photo that is none: untouched");
+    good = 0; for (int i = 0; i < 60; i++) { std::string d = p; for (int m = 5; m--;) d[rand() % (i & 1 ? 700 : d.size())] = rand(); fake.answer = h + "\r\n" + d; good += ask("http://p.b/a.jpg"); } chk(good == 60 && !relay->photo, "60 spoiled photos");
+  } else chk(false, "JPG=photo.jpg is not set");
   /* a browser that asks for 14 things at once: all come, whole, in some order */
   { std::string body14(9000, 'z'); fake.answer = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n\r\n" + body14; wire.clear();
     struct B { uint32_t s0, r = 0; bool up = false, fin = false; std::string got; uint32_t last = 0; } b[14]; int whole = 0; const std::string q = "GET http://m.b/x.jpg HTTP/1.0\r\n\r\n";
