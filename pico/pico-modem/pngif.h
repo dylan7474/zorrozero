@@ -21,6 +21,7 @@ struct PngGif {
 
   /* Before anything goes out: 0 = not known yet, 1 = it can be done, -1 = it cannot */
   int possible = 0;
+  int wide = WIDE;                               // the most it may be; smaller than WIDE only counts for pictures of 480 and more
   bool started = false;
 
   PngGif() {} PngGif(const PngGif &) = delete; ~PngGif() { free(gz); }
@@ -103,7 +104,7 @@ private:
     if (!w || !h || w > 20000 || h > 20000 || type > 6 || !CH[type] || head[10] || head[11] || head[12]) return;
     if (depth != 8 && !(depth == 16 && type != 3) && !((depth == 1 || depth == 2 || depth == 4) && (type == 0 || type == 3))) return;
     ch = CH[type]; lineLen = (w * ch * depth + 7) / 8; bpp = ch * depth / 8; if (!bpp) bpp = 1;
-    f = (w + WIDE - 1) / WIDE; if (lineLen > LINE || f > 16) return;
+    { const int m = w < 480 ? (int)WIDE : wide; f = (w + m - 1) / m; } if (lineLen > LINE || f > 16) return;
     W = (w + f - 1) / f; H = (h + f - 1) / f;
     if (rows) { if (tw < 1 || th < 1 || w / tw > 14 || h / th > 14) return; f = 1; W = tw < (int)w ? tw : w; H = th < (int)h ? th : h; }
     grey = type == 0 || type == 4; exact = type == 3 && f == 1 && !rows;

@@ -14,6 +14,7 @@ struct JpegSmall {
   enum Result { HUNGRY, AGAIN, DONE, BAD };      // needs more of it / call again / finished / it broke off
   int way = 0;                                   // 0 = not known yet, 1 = it is made smaller, -1 = it goes out as it was
   int w = 0, h = 0;                              // of the original
+  int wide = WIDE, high = 0;                     // the most it may be; high = 0: any
   uint32_t length = 0;                           // of the file, if we know
   size_t (*memory)() = nullptr; size_t spare = 0;                   // this much must stay free
   JpegSmall() {} JpegSmall(const JpegSmall &) = delete; ~JpegSmall() { release(); }
@@ -56,14 +57,14 @@ private:
       if (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc) {
         if (m > 0xc1 || n < 8 || b[4] != 8 || (b[9] != 1 && b[9] != 3)) { way = -1; return; }
         h = b[5] << 8 | b[6]; w = b[7] << 8 | b[8];
-        if (w < 16 || h < 16 || w > 8000 || h > 8000 || (w <= WIDE && length && length < 1000 + (uint32_t)w * h / 8)) { way = -1; return; }      // there is little to win
+        if (w < 16 || h < 16 || w > 8000 || h > 8000 || (w <= wide && (!high || h <= high) && length && length < 1000 + (uint32_t)w * h / 8)) { way = -1; return; }      // there is little to win
       }
       kept.append(in, 0, n + 2); in.erase(0, n + 2);
       if (m == 0xda) { way = w && start() ? 1 : -1; return; }
     }
   }
   bool start() {
-    const int W = w > WIDE ? WIDE : w; int H = (int)((int64_t)h * W / w); if (H < 1) H = 1;
+    int W = w > wide ? wide : w, H = (int)((int64_t)h * W / w); if (high && H > high) { H = high; W = (int)((int64_t)w * H / h); } if (H < 1) H = 1; if (W < 1) W = 1;
     const int mx = (W + 15) / 16, all = sizeof(Pack) + mx * 384;                 // 16 rows: light, and two colours at half the size
     if (!(jp = (Jpeg *)malloc(sizeof(Jpeg))) || !(p = (Pack *)malloc(all))) return false;
     memset(p, 0, all); p->W = W; p->H = H; p->mcux = mx; jp_open(jp, row, W, H); me = this;

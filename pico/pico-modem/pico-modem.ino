@@ -32,7 +32,7 @@
 #include "pocket.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "17, built " __DATE__ " " __TIME__;
+const char VERSION[] = "18, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -565,7 +565,7 @@ std::string changeSettings(const std::string &path, const std::string &body) {
     hubStart(path == "/hub/check" ? HUB_CHECK : HUB_GET);
     return path == "/hub/check" ? "Asking GitHub. This page looks again by itself." : "Fetching the new version. This page looks again by itself. Leave the Amiga and the Pico on.";
   }
-  if (path == "/photos") { relay.small = v("small") == "yes"; return saveFile("/photos", relay.small ? "small\n" : "whole\n") ? "Saved." : "It could not be saved."; }
+  if (path == "/photos") { relay.small = v("small") == "yes"; relay.simple = v("simple") == "yes"; return saveFile("/photos", String(relay.small ? "small\n" : "whole\n") + (relay.simple ? "simple\n" : "whole\n")) ? "Saved." : "It could not be saved."; }
   if (path == "/speed") return setSpeed(v("speed").toInt() / 10) ? "Speed changed." : "That speed cannot be used.";
   return "";
 }
@@ -607,7 +607,7 @@ std::string page(const std::string &method, const std::string &path, const std::
   o += "<h2>Wi-Fi</h2>\n<form action=\"/wifi\"" + form + box("Network", "ssid", ssid) + box("Password", "pass", "", true) + "<tr><td><td><input type=submit value=\"Change the Wi-Fi\"></table></form>\n";
   o += "<h2>Speed</h2>\n<form action=\"/speed\"" + form + "<tr><td>Most bits a second to the Amiga<td><select name=speed>";
   for (int v : { 9600, 19200, 38400, 57600, 115200, 230400, 115200 }) o += "<option" + std::string((uint32_t)v == cps * 10 ? " selected" : "") + ">" + std::to_string(v);
-  o += "</select>\n<tr><td><td><input type=submit value=\"Change the speed\"></table></form>\n<h2>Photos in other browsers</h2>\n<form action=\"/photos\"" + form + "<tr><td>Make photos smaller, so that they come faster<td><input type=checkbox name=small value=yes" + (relay.small ? " checked" : "") + ">\n<tr><td><td><input type=submit value=\"Save\"></table></form>\n<h2>Updates</h2>\n<p>";
+  o += "</select>\n<tr><td><td><input type=submit value=\"Change the speed\"></table></form>\n<h2>AWeb and other browsers</h2>\n<form action=\"/photos\"" + form + "<tr><td>Make photos smaller, so that they come faster<td><input type=checkbox name=small value=yes" + (relay.small ? " checked" : "") + ">\n<tr><td>Make pages simpler: no menus, fewer photos<td><input type=checkbox name=simple value=yes" + (relay.simple ? " checked" : "") + ">\n<tr><td><td><input type=submit value=\"Save\"></table></form>\n<h2>Updates</h2>\n<p>";
   if (hubJob == HUB_GET && hubGot) o += "Fetching: " + std::to_string(hubGot / 1024) + " of " + std::to_string(offer.size / 1024) + " KB";
   else o += hubJob ? "Asking GitHub..." : hubNews.length() ? webText(hubNews) : "New versions of the Pico's program are on GitHub.";
   if (!hubJob && !restartAt) {
@@ -697,7 +697,7 @@ void setup() {
   File f = LittleFS.open("/speed", "r");
   if (f) { long v = f.readStringUntil('\n').toInt(); if (v >= 30 && v <= 11520) cps = v; f.close(); }
   f = LittleFS.open("/photos", "r");
-  if (f) { relay.small = f.readStringUntil('\n') != "whole"; f.close(); }
+  if (f) { relay.small = f.readStringUntil('\n') != "whole"; relay.simple = f.readStringUntil('\n') != "whole"; f.close(); }
   joinWifi(15000);
   // no greeting here: the A1200 echoes it back before Dial opens the port, and it spoiled the first command
 }
