@@ -14,7 +14,7 @@ struct Pocket {
   static Pocket *me;                          // reader.h calls back without saying who
   Reader *r = nullptr; uint32_t id = 0, heardId = 0; int page = 0, state = IDLE;
   int w = 600, ph = 300, zoom = 100; bool tall = false;
-  std::string typed, want, url, line, to, type; bool again = false, bare = false, wanted = false, longLine = false;    // to = where the website sends us
+  std::string typed, want, url, line, to, type; bool again = false, second = false, bare = false, wanted = false, longLine = false;    // to = where the website sends us
   std::string hist[KEEP]; int at = -1, top = -1;
   bool chunked = false, counted = false, packed = false, text = false; uint32_t left = 0, last = 0, began = 0, told = 0; int chunk = 0, jumps = 0, status = 0; std::string size;
   uint8_t buf[MOST]; int have = 0, used = 0;
@@ -95,6 +95,15 @@ struct Pocket {
     if (chunked) counted = false;
     begin(url.c_str()); if (text) r->pre = 1; state = BODY; told = now(); if (counted && !left) done();
   }
+  /* The website hung up or fell silent. A page in chunks or with a length says where it ends, so we know when some of it is missing */
+  void cut(const char *what, const char *more) {
+    bool early = state == HEAD || r->y < 3 * ph;                                                 // later it would pull the page away from somebody who reads
+    if (state == BODY && !chunked && !(counted && left)) { done(); return; }
+    if (!second && early) { second = true; say("The website stopped half way. Once more..."); stop(); again = true; return; }
+    if (state == HEAD) { sorry(what, more); return; }
+    static const char m[] = "<hr><p><b>The website stopped here, before the end of the page. Reload tries again.</b>";
+    r->st = 0; r->skip[0] = 0; r->intitle = r->pre = 0; rd_feed(r, m, sizeof m - 1); done();
+  }
   void done() { stop(); rd_end(r); pages++; lastKB = r->read / 1024; lastMs = now() - began; }
   void pass(const uint8_t *d, int n) { if (text) { r->read += n; while (n--) rd_byte(r, *d++); } else rd_feed(r, (const char *)d, n); }
   void body(const uint8_t *d, int n) {
@@ -113,7 +122,7 @@ struct Pocket {
     int room = web.room(heardId); if (room < 2000) { last = now(); return; }                     // the Amiga has enough to read for now
     if (wanted) {
       if (busy()) stop();
-      wanted = again = false; id = heardId; url = want; jumps = 0; began = now();
+      wanted = again = second = false; id = heardId; url = want; jumps = 0; began = now();
       if (!r) r = (Reader *)malloc(sizeof(Reader));
       if (!r) { page++; say("The Pico has too little memory free now. Close other browsers and try again."); out('E', nullptr, 0); return; }
       bare = url != "home" && url.find("://") == url.npos; if (bare) url = "https://" + url;      // typed without it: http if https does not answer
@@ -124,8 +133,8 @@ struct Pocket {
     if (state == IDLE) return;
     if (used == have) {
       used = 0; have = 0; int n = net.read(buf, sizeof buf);
-      if (n < 0) { if (state == BODY) done(); else sorry("The website hung up", "Try again."); return; }
-      if (!n) { if (now() - last > 25000) { if (state == BODY) done(); else sorry("The website takes too long", "Try again later."); } return; }
+      if (n < 0) { cut("The website hung up", "Try again."); return; }
+      if (!n) { if (now() - last > 25000) { cut("The website takes too long", "Try again later."); } return; }
       have = n; last = now();
     }
     if (state == HEAD) {
