@@ -1,5 +1,5 @@
 /* The pocket helper of Skywave, the web browser for the Amiga. Skywave has one open line to 10.77.0.1, port 7800, and asks for pages on it.
-   Here they are fetched, unpacked (gunzip.h) and read as they stream past (reader.h) and sent on as text, links, search fields and photos (jpeg.h): no layout.
+   Here they are fetched, unpacked (gunzip.h) and read as they stream past (reader.h) and sent on as text, links, search fields and pictures (jpeg.h, pngif.h): no layout.
    It takes turns with the relay: two secure connections do not fit in the memory. Plain C++ with no Arduino calls: test/pocket-test.cpp.
 
    Skywave -> Pico, lines of text:  HELLO 2 width height yscale zoom | SIZE width height zoom | GO address | CLICK page id | SET page id submit text | BACK | FWD | RELOAD | SEE page y height.  A 1 after the zoom: pictures too
@@ -23,7 +23,7 @@ struct Pocket {
   std::string hist[KEEP]; int at = -1, top = -1;
   bool chunked = false, counted = false, packed = false, text = false; uint32_t left = 0, last = 0, began = 0, told = 0; int chunk = 0, jumps = 0, status = 0; std::string size;
   uint8_t buf[MOST]; int have = 0, used = 0;
-  bool pics = false, ending = false; int pic = 0, viewY = 0; Jpeg *jp = nullptr; Squeeze *sq = nullptr; uint8_t *dots = nullptr; int pw = 0, phh = 0, row0 = 0, rows = 0; uint32_t picsDone = 0, picMs = 0;    // the picture on its way
+  bool pics = false, ending = false; int pic = 0, viewY = 0; Jpeg *jp = nullptr; PngGif *pg = nullptr; Squeeze *sq = nullptr; uint8_t *dots = nullptr; int pw = 0, phh = 0, row0 = 0, rows = 0; uint32_t picsDone = 0, picMs = 0;    // the picture on its way
   Gunzip *gz = nullptr; bool gzipped = false, held = false, alive = false, skim = false; uint32_t heldAt = 0;       // held: this website was still on the line from the picture before
   uint32_t (*micro)() = nullptr; struct Times { uint32_t open, work, room, all; } t = {}, pageT = {}, picT = {}; uint32_t fullAt = 0;     // where the time goes: ms, but work in microseconds
   uint32_t us() { return micro ? micro() : 0; }
@@ -50,16 +50,27 @@ struct Pocket {
     const int len = raw ? k : k + 4; uint8_t *h = raw ? o + 4 : o; h[0] = 'L'; h[1] = !raw; h[2] = page >> 8; h[3] = page; h[4] = 0; h[5] = 0; h[6] = len >> 8; h[7] = len; if (!raw) { h[8] = h[9] = 0; h[10] = n >> 8; h[11] = n; }
     web.feed(id, std::string((const char *)h, 8 + len));
   }
+  bool picBegin() {                           // it has come, and what it says it is counts, not its name
+    const bool png = Relay::has(type, "image/png"); if (!png && !Relay::has(type, "image/jp")) return false;
+    void *m = malloc(png ? sizeof(PngGif) : sizeof(Jpeg)); if (!m) return false;
+    if (png) { pg = new (m) PngGif; pg->to(picRow, pw, phh); } else { jp = (Jpeg *)m; jp_open(jp, picRow, pw, phh); } return true;
+  }
+  /* as jp_feed(): 0 = needs more, 1 = done, 2 = again, less = no good */
+  int picStep() {
+    if (jp) return jp_feed(jp, nullptr, 0, ending);
+    if (pg->possible > 0 && !pg->started && (!pg->prepare() || net.memory() < 6000)) return JP_MEMORY;
+    std::string none; PngGif::Result k = pg->run(none); return k == PngGif::DONE ? JP_DONE : k == PngGif::AGAIN ? 2 : k == PngGif::BAD || ending ? JP_BAD : JP_MORE;
+  }
   bool nextPic() {                            // begins the next one that can be seen, or is just below
     if (!pics || !r) return false;
     for (int far = 1; far < 3; far++) for (int i = 1; i <= r->npics; i++) { uint8_t *e = (uint8_t *)r->pool + r->pic[i]; int y = e[2] << 8 | e[3], h = e[6] << 8 | e[7]; if (e[1] || y + h <= viewY || y >= viewY + ph * far) continue;
         e[1] = 1; static char u[512]; rd_join(u, sizeof u, r->base, (char *)e + 8); pw = e[4] << 8 | e[5]; phh = h; rows = 0;
-        jp = (Jpeg *)malloc(sizeof(Jpeg)); if (!sq) sq = (Squeeze *)malloc(sizeof(Squeeze)); dots = (uint8_t *)malloc(SQ_IN * 2 + 16); if (!jp || !sq || !dots) { picFree(); pics = false; return false; }
-        jp_open(jp, picRow, pw, phh); pic = i; url = u; jumps = 0; second = true; ending = false; began = now(); t = {}; start(); return true; }
+        if (!sq) sq = (Squeeze *)malloc(sizeof(Squeeze)); dots = (uint8_t *)malloc(SQ_IN * 2 + 16); if (!sq || !dots) { picFree(); pics = false; return false; }
+        pic = i; url = u; jumps = 0; second = true; ending = false; began = now(); t = {}; start(); return true; }
     if (!net.held.empty() && now() - heldAt > 4000) net.close();
     return false;
   }
-  void picFree() { if (jp) jp_close(jp); free(jp); free(sq); free(dots); jp = nullptr; sq = nullptr; dots = nullptr; pic = 0; ending = false; }
+  void picFree() { if (jp) jp_close(jp); free(jp); if (pg) { pg->~PngGif(); free(pg); pg = nullptr; } free(sq); free(dots); jp = nullptr; sq = nullptr; dots = nullptr; pic = 0; ending = false; }
   void picEnd(bool ok) {
     const bool keep = ok && alive && counted && !left && used == have; std::string site = origin; if (ok) { picsDone++; picMs = now() - began; t.all = picMs; picT = t; }
     if (keep) { picFree(); idle(); net.held = site; heldAt = now(); } else stop();
@@ -96,7 +107,7 @@ struct Pocket {
 
   /* ---- pages of our own ---- */
   void begin(const char *address) { page = (page + 1) & 0x7fff; rd_open(r, out, address, w, ph, zoom, tall); if (!sq && net.memory() > sizeof(Squeeze) + 12000) sq = (Squeeze *)malloc(sizeof(Squeeze)); r->wantpics = pics; viewY = 0; }
-  void own(const char *address, const std::string &h) { begin(address); rd_feed(r, h.data(), h.size()); rd_end(r); free(sq); sq = nullptr; }
+  void own(const char *address, const std::string &h) { begin(address); rd_feed(r, h.data(), h.size()); rd_end(r); free(sq); sq = nullptr; r = rd_shrink(r); }
   void home() { own("", "<title>Start</title><h1>Skywave Pico</h1><p><b>Wikipedia</b><form action=\"https://en.wikipedia.org/w/index.php\"><input type=hidden name=fulltext value=1><input name=search></form><p><b>Wiby</b>: small, simple websites<form action=\"https://wiby.me/\"><input name=q></form>"
     "<p><b>DuckDuckGo</b>: everything, but it may take the Pico for a robot<form action=\"https://html.duckduckgo.com/html/\"><input name=q></form><h3>Try these</h3><ul><li><a href=\"https://www.bbc.co.uk/news\">BBC News</a>"
     "<li><a href=\"https://en.wikipedia.org/wiki/Amiga\">Wikipedia: Amiga</a><li><a href=\"https://news.ycombinator.com/\">Hacker News</a><li><a href=\"https://aminet.net/\">Aminet</a></ul><p>Your Pico fetches these pages by itself: text, links, searching and photos."); }
@@ -114,10 +125,10 @@ struct Pocket {
     if (url.size() > 500 || !Relay::split(url, tls, host, port, path)) { sorry("That address cannot be right", "Is there a letter wrong in it?"); return; }
     if (!pic) say("Asking " + host + "...");
     origin = std::to_string(tls) + host + ":" + std::to_string(port); held = pic && net.held == origin; if (!held && !net.held.empty()) net.close();
-    if (!pic && !gz && net.memory() > 38000 + 46000) gz = (Gunzip *)malloc(sizeof(Gunzip)); if (gz) gz->open();       // room for it and for a secure connection
+    if (!pic && !gz && net.memory() > 38000 + 46000) gz = Gunzip::make(32768); if (gz) gz->open();       // room for it and for a secure connection
     uint32_t t0 = now(); bool on = held || net.open(host, port, tls); if (!on && gz) { free(gz); gz = nullptr; on = net.open(host, port, tls); }        /* perhaps it was the memory */ t.open += now() - t0;
     if (!on) { if (bare) { bare = false; stop(); url.erase(4, 1); start(); return; } std::string y = net.why; sorry("The website does not answer", y.empty() ? "Is the name right? The website may also be down, or ask for a newer kind of encryption than the Pico has." : y.c_str()); return; }
-    if (!net.write("GET " + path + " HTTP/1.1\r\nHost: " + host + (port == (tls ? 443 : 80) ? "" : ":" + std::to_string(port)) + "\r\nUser-Agent: Mozilla/5.0 (Skywave)\r\nAccept: " + (pic ? "image/jpeg" : "text/html, text/plain;q=0.9, */*;q=0.1") + "\r\nAccept-Language: en\r\nAccept-Encoding: " + (gz ? "gzip" : "identity") + "\r\nConnection: " + (pic ? "keep-alive" : "close") + "\r\n\r\n")) { if (held) { afresh(); return; } sorry("The website hung up", "Try again."); return; }
+    if (!net.write("GET " + path + " HTTP/1.1\r\nHost: " + host + (port == (tls ? 443 : 80) ? "" : ":" + std::to_string(port)) + "\r\nUser-Agent: Mozilla/5.0 (Skywave)\r\nAccept: " + (pic ? "image/jpeg, image/png" : "text/html, text/plain;q=0.9, */*;q=0.1") + "\r\nAccept-Language: en\r\nAccept-Encoding: " + (gz ? "gzip" : "identity") + "\r\nConnection: " + (pic ? "keep-alive" : "close") + "\r\n\r\n")) { if (held) { afresh(); return; } sorry("The website hung up", "Try again."); return; }
     state = HEAD; last = now();
   }
   void afresh() { held = false; net.close(); state = IDLE; again = true; }          // a website that was kept on the line had hung up
@@ -138,7 +149,7 @@ struct Pocket {
     }
     if (!gzipped) { free(gz); gz = nullptr; }
     if (packed) { sorry("This page comes packed", "The Pico cannot unpack it."); return; }
-    if (pic) { if (status != 200 || !Relay::has(type, "image/jp") || (counted && !chunked && !left)) { picEnd(false); return; } if (chunked) counted = false; state = BODY; return; }
+    if (pic) { if (status != 200 || (counted && !chunked && !left) || !picBegin()) { picEnd(false); return; } if (chunked) counted = false; state = BODY; return; }
     text = Relay::starts(type, "text/plain");
     if (!type.empty() && !text && !Relay::has(type, "html") && !Relay::has(type, "xml")) { sorry("This is a picture or a file, not a page", html(type).c_str()); return; }
     if (chunked) counted = false;
@@ -157,9 +168,9 @@ struct Pocket {
     r->st = 0; r->skip[0] = 0; r->intitle = r->pre = 0; rd_feed(r, m, sizeof m - 1); finish();
   }
   void done() { if (skim) { picEnd(true); return; } if (pic || gzipped) { ending = true; return; } finish(); }
-  void finish() { ending = false; if (r->go > 0) viewY = r->go; net.close(); rd_end(r); stop(); pages++; lastKB = r->read / 1024; lastMs = now() - began; t.all = lastMs; pageT = t; }
+  void finish() { ending = false; if (r->go > 0) viewY = r->go; net.close(); rd_end(r); stop(); r = rd_shrink(r); pages++; lastKB = r->read / 1024; lastMs = now() - began; t.all = lastMs; pageT = t; }
   static void plain(const uint8_t *d, int n) { Pocket &p = *me; if (p.text) { p.r->read += n; while (n--) rd_byte(p.r, *d++); } else rd_feed(p.r, (const char *)d, n); }
-  void pass(const uint8_t *d, int n) { if (skim) return; if (gzipped) { if (n > gz->room()) n = gz->room(); gz->put(d, n); return; } if (pic) { memcpy(jp->in + jp->have, d, n); jp->have += n; } else if (text) { r->read += n; while (n--) rd_byte(r, *d++); } else rd_feed(r, (const char *)d, n); }
+  void pass(const uint8_t *d, int n) { if (skim) return; if (gzipped) { if (n > gz->room()) n = gz->room(); gz->put(d, n); return; } if (pg) pg->feed(d, n); else if (pic) { memcpy(jp->in + jp->have, d, n); jp->have += n; } else if (text) { r->read += n; while (n--) rd_byte(r, *d++); } else rd_feed(r, (const char *)d, n); }
   void body(const uint8_t *d, int n) {
     if (!chunked) { bool end = false; if (counted) { if ((uint32_t)n >= left) { n = left; end = true; } left -= n; } pass(d, n); if (end) done(); return; }
     while (n > 0) {                           // chunk: 0 = its length, 1 = its contents, 2 = the line end after it
@@ -177,7 +188,7 @@ struct Pocket {
     if (wanted) {
       if (busy()) stop();
       wanted = again = second = false; id = heardId; url = want; jumps = 0; began = now(); t = {}; if (!net.held.empty()) net.close();
-      if (!r) r = (Reader *)malloc(sizeof(Reader));
+      free(r); r = (Reader *)malloc(sizeof(Reader));
       if (!r) { page++; say("The Pico has too little memory free now. Close other browsers and try again."); out('E', nullptr, 0); return; }
       bare = url != "home" && url.find("://") == url.npos; if (bare) url = "https://" + url;      // typed without it: http if https does not answer
       if (url == "home") home(); else start();
@@ -190,7 +201,7 @@ struct Pocket {
       if (r->y > 64000 || k == Gunzip::DONE) { finish(); return; } if (k == Gunzip::AGAIN) { tell(); return; }
       if (k == Gunzip::BAD || ending) { gzipped = ending = false; chunked = true; counted = false; second = true; cut("", ""); return; }      // it says that the page is not whole
     }
-    if (pic && state == BODY && !skim) { uint32_t t0 = us(); int k = jp_feed(jp, nullptr, 0, ending); t.work += us() - t0; if (k == 2) return; if (k == JP_DONE && alive && counted && left < 3000 && left + have - used > 0) { skim = true; if (!left) { used = have; picEnd(true); return; } } else if (k || ending || jp_room(jp) < 250) { picEnd(k == JP_DONE); return; } }      // k = 2: some rows went out, and there are more
+    if (pic && state == BODY && !skim) { uint32_t t0 = us(); int k = picStep(); t.work += us() - t0; if (k == 2) return; if (k == JP_DONE && alive && counted && left < 3000 && left + have - used > 0) { skim = true; if (!left) { used = have; picEnd(true); return; } } else if (k || ending || (jp && jp_room(jp) < 250)) { picEnd(k == JP_DONE); return; } }      // k = 2: some rows went out, and there are more
     if (used == have) {
       used = 0; have = 0; int n = net.read(buf, sizeof buf);
       if (n < 0) { cut("The website hung up", "Try again."); return; }

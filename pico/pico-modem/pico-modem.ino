@@ -32,7 +32,7 @@
 #include "pocket.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "14, built " __DATE__ " " __TIME__;
+const char VERSION[] = "15, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -407,15 +407,19 @@ size_t leastFree = 1000000;               // the least memory that was free: sho
 struct SiteNet : Relay::Net {
   enum { KNOWN = 6 };
   WiFiClient *c = nullptr;
-  BearSSL::Session keys[KNOWN]; String keyOf[KNOWN]; int turn = 0;         // a site we were at lately connects much faster
+  BearSSL::Session keys[KNOWN]; String keyOf[KNOWN]; bool full[KNOWN] = {}; int turn = 0;         // a site we were at lately connects much faster
   bool open(const std::string &host, int port, bool tls) override {
     close(); why.clear(); held.clear();
     if (WiFi.status() != WL_CONNECTED) { why = "The Pico is not on the Wi-Fi."; return false; }
     if (tls) {
       if (rp2040.getFreeHeap() < 42000) { why = "The Pico has too little memory free. Restart it."; return false; }
       int k = 0; while (k < KNOWN && keyOf[k] != host.c_str()) k++;
-      if (k == KNOWN) { k = turn; turn = (turn + 1) % KNOWN; keyOf[k] = host.c_str(); keys[k] = BearSSL::Session(); }
-      WiFiClientSecure *s = new WiFiClientSecure; s->setInsecure(); s->setSession(&keys[k]); c = s;
+      if (k == KNOWN) { k = turn; turn = (turn + 1) % KNOWN; keyOf[k] = host.c_str(); keys[k] = BearSSL::Session(); full[k] = false; }
+      for (;;) {                              // most sites agree to send small pieces: that needs 4 KB here, and not 16
+        WiFiClientSecure *s = new WiFiClientSecure; s->setInsecure(); s->setSession(&keys[k]); if (!full[k]) s->setBufferSizes(4096, 512); c = s; c->setTimeout(10000);
+        const bool ok = c->connect(host.c_str(), port); if (full[k] || (ok && s->getMFLNStatus()) || (!ok && !s->getLastSSLError())) return ok;
+        c->stop(); delete c; c = nullptr; full[k] = true;
+      }
     } else c = new WiFiClient;
     c->setTimeout(10000);
     return c->connect(host.c_str(), port);

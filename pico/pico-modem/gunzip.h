@@ -1,18 +1,20 @@
-/* gunzip.h: unpacks a web page (gzip, RFC 1951 and 1952) while it arrives, a little at a time. Most websites pack a page to a fifth or less.
-   put() what came, at most room(); then run() until it says HUNGRY. 32 KB of what came out must be remembered: the struct is 38 KB.
+/* gunzip.h: unpacks a web page (gzip, RFC 1951 and 1952) or the inside of a PNG (zlib, RFC 1950) while it arrives, a little at a time. Most websites pack a page to a fifth or less.
+   put() what came, at most room(); then run() until it says HUNGRY. What came out must be remembered, 32 KB of it at most: make(size) takes the memory for both, and free() gives it back.
    Plain C++ with no Arduino calls: test/gunzip-test.cpp. */
 #pragma once
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #pragma GCC push_options
 #pragma GCC optimize("O2")
 struct Gunzip {
-  enum { WIN = 32768, IN = 1500, HEADER = 700 }; enum Result { BAD = -1, HUNGRY = 0, DONE = 1, AGAIN = 2 };
+  enum { IN = 1500, HEADER = 700 }; enum Result { BAD = -1, HUNGRY = 0, DONE = 1, AGAIN = 2 };
   typedef void (*Sink)(const uint8_t *d, int n);
   struct Huff { uint16_t fast[512], count[16], sym[288]; } lit, dist;
-  uint8_t win[WIN], in[IN], lens[320]; int have, at, nb, state; uint32_t bits, stored, total; bool final, over; int pos, from;
+  uint8_t in[IN], lens[320], *win; int WIN; bool zlib; int have, at, nb, state; uint32_t bits, stored, total; bool final, over; int pos, from;
   enum { START, BLOCK, STORED, CODES, END };
-  void open() { pad = have = at = nb = 0; bits = stored = total = 0; final = over = false; pos = from = 0; state = START; }
+  static Gunzip *make(int size) { Gunzip *g = (Gunzip *)malloc(sizeof(Gunzip) + size); if (g) { g->WIN = size; g->win = (uint8_t *)(g + 1); g->open(); } return g; }      // size: a power of 2
+  void open(bool z = false) { zlib = z; pad = have = at = nb = 0; bits = stored = total = 0; final = over = false; pos = from = 0; state = START; }
   int room() { if (at) { memmove(in, in + at, have - at); have -= at; at = 0; } return IN - have; }
   void put(const uint8_t *d, int n) { memcpy(in + have, d, n); have += n; }
   void fill() { while (nb <= 24) { uint32_t b = 0; if (at < have) b = in[at++]; else if (++pad > 4) over = true;       /* a few zeros after the end do no harm */ bits |= b << nb; nb += 8; } }
@@ -37,6 +39,7 @@ struct Gunzip {
     return lens[256] && build(lit, lens, nl) && build(dist, lens + nl, nd);
   }
   int header(bool last) {                     // what stands before a gzip file: its length, 0 = more needed, -1 = this is something else
+    if (zlib) return have < 2 ? last ? -1 : 0 : (in[0] & 15) != 8 || in[0] >> 4 > 7 || (in[0] * 256 + in[1]) % 31 || in[1] & 32 ? -1 : 2;
     if (have < 10) return last ? -1 : 0; if (in[0] != 31 || in[1] != 139 || in[2] != 8) return -1; int f = in[3], p = 10;
     if (f & 4) { if (have < p + 2) return last ? -1 : 0; p += 2 + (in[p] | in[p + 1] << 8); } for (int k = 8; k <= 16; k *= 2) if (f & k) { while (p < have && in[p]) p++; p++; } if (f & 2) p += 2;
     return p <= have ? p : last || have > IN - 300 ? -1 : 0;
@@ -61,7 +64,7 @@ struct Gunzip {
       while (total < stop) {
         if (!last && nb + (have - at) * 8 < 64) { flush(out); return HUNGRY; }
         int s = symbol(lit); if (s < 256) { if (s < 0 || over) return BAD; win[pos++] = s; total++; if (pos == WIN) flush(out); continue; }
-        if (s == 256) { state = BLOCK; break; } s -= 257; if (s > 28) return BAD; int len = lb[s] + get(le[s]); s = symbol(dist); if (s < 0 || s > 29) return BAD; uint32_t far = db[s] + get(de[s]); if (over || far > total) return BAD;
+        if (s == 256) { state = BLOCK; break; } s -= 257; if (s > 28) return BAD; int len = lb[s] + get(le[s]); s = symbol(dist); if (s < 0 || s > 29) return BAD; uint32_t far = db[s] + get(de[s]); if (over || far > total || far > (uint32_t)WIN) return BAD;
         total += len; int p = (pos - far) & (WIN - 1); while (len--) { win[pos++] = win[p]; p = (p + 1) & (WIN - 1); if (pos == WIN) flush(out); }
       }
     }

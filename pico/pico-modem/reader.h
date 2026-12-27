@@ -3,6 +3,7 @@
    The caller gives send(); feeds the page with rd_feed(). */
 #pragma once
 #include <string.h>
+#include <stddef.h>
 #include <strings.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -17,7 +18,7 @@ typedef void (*RdSend)(char type, const unsigned char *d, int n);
 struct Reader {
     RdSend send; int w, ph, zoom, tall;           /* the Amiga's window */
     char url[512], base[512], title[120];
-    char pool[POOL]; int pooln; unsigned short link[LINKS]; int nlinks;
+    int pooln; unsigned short link[LINKS]; int nlinks;
     unsigned char out[OUT]; int outn;
     int st, q, ntag, close, inattr; char tag[12], attr[12], val[512]; int nattr, nval;      /* the tag being read */
     char href[512], name[40], type[12], value[80]; int hidden;
@@ -27,6 +28,7 @@ struct Reader {
     unsigned char word[200]; int wordn, space;
     unsigned char run[200]; int runn, runx, runf, runc, runl;      /* a piece of a line, all of one kind */
     int x, y, lineh, indent, bold, big, cur, pre, quote, li, h0, anch; long read; int texts; int iw, ih, wantpics, npics; unsigned short pic[PICS + 1]; int bullet, cell, strip, flat, waslink, go, gone;      /* go: where the page proper begins; the menus above it are a scroll away */
+    char pool[POOL];                              /* the last thing in here: rd_shrink() */
 };
 static int rd_size(struct Reader *r, int css) { static const unsigned char s[19] = { 9,10,11,12,13,14,15,16,17,18,20,22,24,26,28,32,36,42,48 }; int want = css * r->zoom * (r->tall ? 13 : 10) / 1000, i, b = 0; for (i = 1; i < 19; i++) if (abs(s[i] - want) < abs(s[b] - want)) b = i; return b; }
 static const unsigned char rd_px[19] = { 9,10,11,12,13,14,15,16,17,18,20,22,24,26,28,32,36,42,48 };
@@ -115,7 +117,7 @@ static int rd_keep(struct Reader *r, char kind, const char *a, const char *b, co
 static void rd_pic(struct Reader *r)
 {
     char *a = r->href, *e, *b; unsigned char *p; int n = strlen(a), k = strcspn(a, "?#"), w, h; if (!r->wantpics || r->npics >= PICS || r->iw < 60 || r->ih < 40) return;
-    if (!((k > 4 && !strncasecmp(a + k - 4, ".jpg", 4)) || (k > 5 && !strncasecmp(a + k - 5, ".jpeg", 5)))) return;
+    if (!((k > 4 && (!strncasecmp(a + k - 4, ".jpg", 4) || !strncasecmp(a + k - 4, ".png", 4))) || (k > 5 && !strncasecmp(a + k - 5, ".jpeg", 5)))) return;
     rd_unent(a); a = rd_short(r, a); n = strlen(a); if (r->pooln + n + 9 > POOL) return;
     rd_block(r, 4); rd_start(r); w = r->iw * r->zoom / 100; k = r->w - r->indent - 8; if (k > PICW) k = PICW; if (w > k) w = k; h = r->ih * w / r->iw; if (h > 400) { h = 400; w = r->iw * h / r->ih; } if (r->tall) h /= 2; if (w < 8 || h < 8) return;
     b = r->pool + r->pooln; r->pic[++r->npics] = r->pooln; e = b; *e++ = 'I'; *e++ = 0; *e++ = r->y >> 8; *e++ = r->y; *e++ = w >> 8; *e++ = w; *e++ = h >> 8; *e++ = h; memcpy(e, a, n + 1); r->pooln += n + 9;
@@ -195,6 +197,8 @@ static void rd_open(struct Reader *r, RdSend send, const char *url, int w, int p
 {
     memset(r, 0, sizeof(*r)); r->send = send; r->w = w; r->ph = ph; r->zoom = zoom; r->tall = tall; snprintf(r->url, sizeof(r->url), "%s", url); strcpy(r->base, r->url); r->indent = r->x = 8; r->y = 4; r->post = 1; r->anch = -1;
 }
+/* The page is done: gives back the memory that its addresses do not need. It may only be followed and read after this, not fed */
+static struct Reader *rd_shrink(struct Reader *r) { struct Reader *n = (struct Reader *)realloc(r, offsetof(struct Reader, pool) + r->pooln + 1); return n ? n : r; }
 static void rd_end(struct Reader *r) { rd_block(r, 0); if (!r->started) { const char *m = "There is nothing to read on this page without its scripts."; for (; *m; m++) rd_letter(r, *m); rd_block(r, 0); } rd_flush(r); rd_height(r, r->y + 10); if (r->go > 0 && !r->gone) { unsigned char b[2], *p = b; p16(&p, r->go); r->send('V', b, 2); } r->send('E', 0, 0); }
 static int rd_follow(struct Reader *r, int id, const char *text, char *out, int room)      /* the address behind a link, or behind a filled-in field */
 {

@@ -14,7 +14,7 @@ inline uint32_t crc32(const uint8_t *d, size_t n, uint32_t c = 0) {
 }
 
 struct NewProgram {
-  enum { MOST = 420000, PIECE = 3072, ROOM = 1044480 };      // two of them must fit in the file system
+  enum { MOST = 470000, PIECE = 3072, ROOM = 1044480 };      // two of them must fit in the file system
   /* The file of the new program. `add` puts bytes at its end, `read` gives how many it could read. */
   struct Store { bool (*clear)(); bool (*add)(const uint8_t *, size_t); size_t (*read)(uint32_t at, uint8_t *, size_t); } st;
   uint32_t size = 0, crc = 0, have = 0; bool open = false, done = false;
