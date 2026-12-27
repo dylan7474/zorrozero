@@ -14,6 +14,7 @@ struct Relay {
     virtual bool write(const std::string &d) = 0;
     virtual void close() = 0;
     virtual size_t memory() { return 1000000; }      // free now
+    std::string held;                         // Pocket keeps this website on the line for the next picture; empty after close() and open()
     std::string why;                          // if it knows better why open() failed
   };
   struct Job { uint32_t id = 0; std::string method, host, path, head, body; int port = 80; bool tls = false; };

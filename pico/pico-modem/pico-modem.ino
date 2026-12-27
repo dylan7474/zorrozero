@@ -32,7 +32,7 @@
 #include "pocket.h"
 #include "update.h"
 #include "release.h"
-const char VERSION[] = "13, built " __DATE__ " " __TIME__;
+const char VERSION[] = "14, built " __DATE__ " " __TIME__;
 String updateNews;
 struct Share { String server, share, volume, user, hash; bool write = true; };
 
@@ -80,6 +80,7 @@ void loadWifi() {
 }
 extern bool slip;
 void slipLoop();
+void pump();
 bool joinWifi(uint32_t wait) {
   if (!ssid.length()) return false;
   WiFi.disconnect();
@@ -201,6 +202,9 @@ void slipLoop() {
       if (slipIn.buf[0] != 0x45 && at >= 0) { slip = false; line = ""; command(l.substring(at)); return; }
     }
   }
+  pump();
+}
+void pump() {                           // a little to the Amiga, if its turn has come; also from inside the long sums of a picture
   // Never wait here: if both ends waited for each other, nothing would move
   if ((int32_t)(micros() - paceAt) >= 0 && !slipOut.empty() && Serial.availableForWrite() >= 64) {
     uint8_t b[64];
@@ -405,7 +409,7 @@ struct SiteNet : Relay::Net {
   WiFiClient *c = nullptr;
   BearSSL::Session keys[KNOWN]; String keyOf[KNOWN]; int turn = 0;         // a site we were at lately connects much faster
   bool open(const std::string &host, int port, bool tls) override {
-    close(); why.clear();
+    close(); why.clear(); held.clear();
     if (WiFi.status() != WL_CONNECTED) { why = "The Pico is not on the Wi-Fi."; return false; }
     if (tls) {
       if (rp2040.getFreeHeap() < 42000) { why = "The Pico has too little memory free. Restart it."; return false; }
@@ -419,7 +423,7 @@ struct SiteNet : Relay::Net {
   int read(uint8_t *d, int n) override { memory(); int a = c->available(); return a > 0 ? max(0, c->read(d, min(a, n))) : c->connected() ? 0 : -1; }
   bool write(const std::string &d) override { return c->write((const uint8_t *)d.data(), d.size()) == d.size(); }
   size_t memory() override { size_t m = rp2040.getFreeHeap(); if (m < leastFree) leastFree = m; return m; }
-  void close() override { if (c) { memory(); c->stop(); delete c; c = nullptr; } }
+  void close() override { held.clear(); if (c) { memory(); c->stop(); delete c; c = nullptr; } }
 } siteNet;
 Relay relay(siteNet, web, [] { return (uint32_t)millis(); });
 bool askRelay(uint32_t id, const std::string &method, const std::string &url, const std::string &head, const std::string &body) { return relay.ask(id, method, url, head, body); }
@@ -586,6 +590,8 @@ std::string page(const std::string &method, const std::string &path, const std::
      + webText2("Packets", String(router.out) + " out, " + String(router.in) + " in, " + String(router.bad) + " damaged, " + String(slipOut.refused) + " refused")
      + webText2("Memory free", String(rp2040.getFreeHeap() / 1024) + " KB" + (leastFree < 1000000 ? ", at least " + String(leastFree / 1024) + " KB so far" : ""));
   if (pocket.pages) o += webText2("Skywave", String(pocket.pages) + " pages, the last one " + String(pocket.lastKB) + " KB in " + String(pocket.lastMs / 1000.0, 1) + " s" + (pocket.picsDone ? "; " + String(pocket.picsDone) + " pictures, the last one in " + String(pocket.picMs / 1000.0, 1) + " s" : ""));
+  auto times = [](const Pocket::Times &t) { auto s = [](uint32_t ms) { return String(ms / 1000.0, 1); }; uint32_t w = t.work / 1000, k = t.open + w + t.room; return s(t.all) + " s = connecting " + s(t.open) + ", sums " + s(w) + ", cable full " + s(t.room) + ", waiting for the website " + s(t.all > k ? t.all - k : 0); };
+  if (pocket.pages) o += webText2("Last page", times(pocket.pageT)); if (pocket.picsDone) o += webText2("Last photo", times(pocket.picT));
   o += "</table>\n<h2>Network drive</h2>\n<p>" + std::string(had ? "Saved. Leave the password empty to keep it." : "Nothing is saved yet.")
      + "\n<form action=\"/share\"" + form + box("Server", "server", s.server) + box("Share", "share", s.share) + box("Name on Workbench", "volume", s.volume)
      + box("User", "user", s.user) + box("Password", "pass", "", true) + "<tr><td>Allow writing<td><input type=checkbox name=write value=yes" + (s.write ? " checked" : "")
@@ -675,7 +681,7 @@ void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
   Serial.begin(115200);
   Serial.ignoreFlowControl(true);       // some emulators never raise DTR
-  web.other = askRelay;
+  web.other = askRelay; jp_breathe = sq_breathe = pump; pocket.micro = [] { return (uint32_t)micros(); };
   LittleFS.begin();
   checkTrial();
   if (LittleFS.exists("/back")) updateNews = " (a newer one did not work, so this one was put back)";

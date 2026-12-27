@@ -29,10 +29,11 @@ static void chk(bool ok, const char *n) { printf("%s %s\n", ok ? "PASS" : "FAIL"
 /* a pretend website */
 struct Fake : Relay::Net {
   size_t free = 1000000; size_t memory() override { return free; } std::string answer, tlsAnswer, asked, host; size_t at = 0; bool tls = false, up = false, closed80 = false, down = false; int opens = 0, piece = 700;
-  bool open(const std::string &h, int, bool s) override { opens++; host = h; tls = s; at = 0; asked.clear(); up = !down && !(closed80 && !s); return up; }
-  int read(uint8_t *d, int n) override { const std::string &a = tls ? tlsAnswer : answer; if (rand() % 3 == 0) return 0; if (at >= a.size()) return -1; int k = 1 + rand() % piece; if (k > n) k = n; if ((size_t)k > a.size() - at) k = a.size() - at; memcpy(d, a.data() + at, k); at += k; return k; }
-  bool write(const std::string &d) override { asked += d; return true; }
-  void close() override { up = false; }
+  bool stay = false, hangs = false, on = false;                                       // it answers again on the same connection
+  bool open(const std::string &h, int, bool s) override { held.clear(); on = true; opens++; host = h; tls = s; at = 0; asked.clear(); up = !down && !(closed80 && !s); return up; }
+  int read(uint8_t *d, int n) override { const std::string &a = tls ? tlsAnswer : answer; if (rand() % 3 == 0) return 0; if (at >= a.size()) return stay && !tls && !gone ? 0 : -1; int k = 1 + rand() % piece; if (k > n) k = n; if ((size_t)k > a.size() - at) k = a.size() - at; memcpy(d, a.data() + at, k); at += k; return k; }
+  bool write(const std::string &d) override { if (stay && !tls && at) { asked.clear(); if (hangs) gone = true; else at = 0; } asked += d; return true; }
+  bool gone = false; void close() override { held.clear(); on = up = gone = false; }
 } fake;
 /* a real one */
 struct Real : Relay::Net {

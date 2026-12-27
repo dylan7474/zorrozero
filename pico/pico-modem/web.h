@@ -79,7 +79,7 @@ struct Web {
 
   /* ---- for the relay: an answer that comes in pieces ---- */
   Conn *byId(uint32_t id) { for (Conn &c : conn) if (c.used && c.id == id) return &c; return nullptr; }
-  int room(uint32_t id) { Conn *c = byId(id); return !c ? -1 : c->out.size() >= ROOM ? 0 : ROOM - (int)c->out.size(); }    // -1 = the Amiga hung up
+  int room(uint32_t id) { Conn *c = byId(id); if (!c) return -1; const int n = c->out.size() - (c->una - c->base); return n >= ROOM ? 0 : ROOM - n; }    // -1 = the Amiga hung up
   void feed(uint32_t id, const std::string &d) { Conn *c = byId(id); if (c && c->more && !d.empty()) { if (c->nxt == c->una) c->sentAt = now(); c->out += d; push(*c); } }
   void reserve(uint32_t id) { Conn *c = byId(id); if (c) c->out.reserve(ROOM + 200); }                 // growing by itself would take three times as much for a moment
   void finish(uint32_t id) { Conn *c = byId(id); if (c && c->more) { if (c->nxt == c->una) c->sentAt = now(); c->more = false; push(*c); c->out.shrink_to_fit(); } }
@@ -166,7 +166,7 @@ struct Web {
     c->seen = now(); c->open = true; c->wnd = get(t + 14); if (c->line) c->tries = 0;
     uint32_t a = ackNo - (c->isn + 1), end = c->end();
     // after going back to send something again, an answer to what went before may still come
-    if (a > c->una && a <= end + 1 && c->answered) { c->una = a; if (c->nxt < a) c->nxt = a; c->tries = 0; c->sentAt = now(); uint32_t old = (a < end ? a : end) - c->base; if (old > 2000 || a >= end) { c->out.erase(0, old); c->base += old; } }
+    if (a > c->una && a <= end + 1 && c->answered) { c->una = a; if (c->nxt < a) c->nxt = a; c->tries = 0; c->sentAt = now(); uint32_t old = (a < end ? a : end) - c->base; if (old > 500 || a >= end) { c->out.erase(0, old); c->base += old; } }
     bool tell = false;
     if (n || (fl & FIN)) {
       tell = true;

@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <string.h>
 #define SQ_IN 2048
+#pragma GCC push_options
+#pragma GCC optimize("O2")
+static void (*sq_breathe)() = 0;                /* called often: the cable must not wait for us */
 struct Squeeze { uint16_t tok[SQ_IN + 2], prev[SQ_IN], head[512]; uint32_t bits; int cnt, n, room; uint8_t *o; uint16_t lf[288], df[30], lc[288], dc[30]; uint8_t ll[288], dl[30]; };
 static const uint16_t sq_lb[29] = { 3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258 }, sq_db[30] = { 1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577 };
 static const uint8_t sq_le[29] = { 0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0 }, sq_de[30] = { 0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13 };
@@ -31,8 +34,8 @@ static int squeeze(Squeeze *s, const uint8_t *d, int n, uint8_t *out, int room)
     int i, k, t = 0; if (n > SQ_IN || n < 1) return 0;
     memset(s->head, 0xFF, sizeof s->head); memset(s->lf, 0, sizeof s->lf); memset(s->df, 0, sizeof s->df);
     auto hash = [&](int p) { return ((d[p] * 33 ^ d[p + 1]) * 33 ^ d[p + 2]) & 511; }; auto add = [&](int p) { if (p + 2 < n) { int h = hash(p); s->prev[p] = s->head[h]; s->head[h] = p; } };
-    for (i = 0; i < n;) { int best = 0, far = 0;
-        if (i + 2 < n) { int tries = 40; for (int p = s->head[hash(i)]; p != 0xFFFF && tries--; p = s->prev[p]) { int l = 0; while (l < 258 && i + l < n && d[p + l] == d[i + l]) l++; if (l > best) { best = l; far = i - p; if (l == 258) break; } } }
+    for (i = 0; i < n;) { int best = 0, far = 0; if (sq_breathe && !(t & 30)) sq_breathe();
+        if (i + 2 < n) { int tries = 40; for (int p = s->head[hash(i)]; p != 0xFFFF && tries--; p = s->prev[p]) { if (best && (i + best >= n || d[p + best] != d[i + best])) continue; int l = 0; while (l < 258 && i + l < n && d[p + l] == d[i + l]) l++; if (l > best) { best = l; far = i - p; if (l == 258) break; } } }
         if (best > 3 || (best == 3 && far < 512)) { s->tok[t++] = 0x8000 | best; s->tok[t++] = far; s->lf[257 + sq_lsym(best)]++; s->df[sq_dsym(far)]++; while (best--) add(i++); }
         else { s->tok[t++] = d[i]; s->lf[d[i]]++; add(i++); } }
     s->lf[256] = 1; sq_lengths(s->lf, 286, 15, s->ll); sq_lengths(s->df, 30, 15, s->dl);
@@ -49,3 +52,4 @@ static int squeeze(Squeeze *s, const uint8_t *d, int n, uint8_t *out, int room)
     for (i = 0; i < t; i++) { int v = s->tok[i]; if (v < 256) { sq_put(s, s->lc[v], s->ll[v]); continue; } v &= 0x7FFF; k = sq_lsym(v); sq_put(s, s->lc[257 + k], s->ll[257 + k]); if (sq_le[k]) sq_put(s, v - sq_lb[k], sq_le[k]); v = s->tok[++i]; k = sq_dsym(v); sq_put(s, s->dc[k], s->dl[k]); if (sq_de[k]) sq_put(s, v - sq_db[k], sq_de[k]); }
     sq_put(s, s->lc[256], s->ll[256]); if (s->cnt) sq_put(s, 0, 8 - s->cnt); return s->n <= room ? s->n : 0;
 }
+#pragma GCC pop_options

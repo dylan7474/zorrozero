@@ -12,7 +12,7 @@
 #define LINKS 1500
 #define PICS 120                                /* pictures of a page: Skywave has room for 400 */
 #define PICW 320                                /* no wider than this: the cable is slow */
-#define OUT 1400
+#define OUT 2000
 typedef void (*RdSend)(char type, const unsigned char *d, int n);
 struct Reader {
     RdSend send; int w, ph, zoom, tall;           /* the Amiga's window */
@@ -99,9 +99,16 @@ static void rd_join(char *out, int room, const char *base, const char *h)      /
     n = strcspn(base, "?#"); e = base + n; while (e > path && e[-1] != '/') e--;
     if (e <= path) snprintf(out, room, "%.*s/%s", (int)(path - base), base, h); else snprintf(out, room, "%.*s%s", (int)(e - base), base, h);
 }
+/* A shorter address for the same thing: without the website when it is this one, and without the notes for those who count visitors. The pool is small, and Wikipedia writes every link in full */
+static char *rd_short(struct Reader *r, char *h)
+{
+    char *s = strstr(r->base, "://"), *u = strstr(h, "?utm_"); int n, k; if (u) *u = 0; if (!s) return h;
+    k = s + 1 - r->base; n = s + 3 - r->base; n += strcspn(r->base + n, "/?#"); if (h[0] == '/' && h[1] == '/') return !strncmp(h, r->base + k, n - k) && h[n - k] == '/' && h[n - k + 1] != '/' ? h + n - k : h;
+    return !strncmp(h, r->base, n) && h[n] == '/' && h[n + 1] != '/' ? h + n : h;
+}
 static int rd_keep(struct Reader *r, char kind, const char *a, const char *b, const char *c)      /* a link or field; its number, or 0 when there is no room */
 {
-    int n = strlen(a) + strlen(b) + strlen(c) + 2; if (r->nlinks >= LINKS || r->pooln + n > POOL) return 0;
+    int n = strlen(a) + strlen(b) + strlen(c) + 2; if (r->nlinks >= LINKS || r->pooln + n > (r->wantpics ? POOL - 4500 : POOL)) return 0;       /* some of it is for the pictures */
     r->link[r->nlinks++] = r->pooln; r->pool[r->pooln] = kind; sprintf(r->pool + r->pooln + 1, "%s%s%s", a, b, c); r->pooln += n; return r->nlinks;
 }
 /* A place for a picture; it comes later, when it can be seen. In the pool: 'I', 1 = sent, y, w, h, address */
@@ -109,7 +116,7 @@ static void rd_pic(struct Reader *r)
 {
     char *a = r->href, *e, *b; unsigned char *p; int n = strlen(a), k = strcspn(a, "?#"), w, h; if (!r->wantpics || r->npics >= PICS || r->iw < 60 || r->ih < 40) return;
     if (!((k > 4 && !strncasecmp(a + k - 4, ".jpg", 4)) || (k > 5 && !strncasecmp(a + k - 5, ".jpeg", 5)))) return;
-    rd_unent(a); n = strlen(a); if (r->pooln + n + 9 > POOL) return;
+    rd_unent(a); a = rd_short(r, a); n = strlen(a); if (r->pooln + n + 9 > POOL) return;
     rd_block(r, 4); rd_start(r); w = r->iw * r->zoom / 100; k = r->w - r->indent - 8; if (k > PICW) k = PICW; if (w > k) w = k; h = r->ih * w / r->iw; if (h > 400) { h = 400; w = r->iw * h / r->ih; } if (r->tall) h /= 2; if (w < 8 || h < 8) return;
     b = r->pool + r->pooln; r->pic[++r->npics] = r->pooln; e = b; *e++ = 'I'; *e++ = 0; *e++ = r->y >> 8; *e++ = r->y; *e++ = w >> 8; *e++ = w; *e++ = h >> 8; *e++ = h; memcpy(e, a, n + 1); r->pooln += n + 9;
     if (r->outn + 13 > OUT) rd_flush(r);
@@ -140,7 +147,7 @@ static void rd_tag(struct Reader *r)            /* a tag is complete */
     if (r->cell && rd_is(r, " div center p ")) { rd_put(r); if (r->cell) return; }                  /* the cell of a table is still empty */
     if (!strcmp(t, "title")) { r->intitle = o && !r->title[0] && !r->started; return; }
     if (!strcmp(t, "base") && o && *r->href) { rd_unent(r->href); rd_join(r->base, sizeof(r->base), r->url, r->href); return; }
-    if (!strcmp(t, "a")) { rd_put(r); r->cur = 0; if (o && r->waslink) r->space = 1; if (o && *r->href && *r->href != '#' && strncmp(r->href, "javascript", 10) && strncmp(r->href, "mailto", 6)) { rd_unent(r->href); r->cur = rd_keep(r, 'L', r->href, "", ""); } return; }
+    if (!strcmp(t, "a")) { rd_put(r); r->cur = 0; if (o && r->waslink) r->space = 1; if (o && *r->href && *r->href != '#' && strncmp(r->href, "javascript", 10) && strncmp(r->href, "mailto", 6)) { rd_unent(r->href); char *h = rd_short(r, r->href); int wiki = !strncmp(h, "/wiki/", 6); r->cur = rd_keep(r, 'L', wiki ? "\1" : "", wiki ? h + 6 : h, ""); } return; }
     if (t[0] == 'h' && t[1] >= '1' && t[1] <= '6' && !t[2]) { rd_block(r, 12); if (o && t[1] == '1' && !r->go) r->go = r->y; r->big = o ? t[1] == '1' ? 28 : t[1] == '2' ? 22 : t[1] == '3' ? 18 : 16 : 0; if (!o) r->anch = -1; return; }
     if (rd_is(r, " b strong th ")) { rd_put(r); r->bold = o; if (!strcmp(t, "th")) r->space = 1; return; }
     if (!strcmp(t, "td")) { rd_put(r); r->space = 1; r->cell = o; return; }
@@ -192,6 +199,6 @@ static void rd_end(struct Reader *r) { rd_block(r, 0); if (!r->started) { const 
 static int rd_follow(struct Reader *r, int id, const char *text, char *out, int room)      /* the address behind a link, or behind a filled-in field */
 {
     char *e; int n; if (id < 1 || id > r->nlinks) return 0;
-    e = r->pool + r->link[id - 1]; if (*e == 'I') return 0; if (*e == 'L') { rd_join(out, room, r->base, e + 1); return 1; }
+    e = r->pool + r->link[id - 1]; if (*e == 'I') return 0; if (*e == 'L') { static char h[520]; snprintf(h, sizeof h, "%s%s", e[1] == 1 ? "/wiki/" : "", e + (e[1] == 1 ? 2 : 1)); rd_join(out, room, r->base, h); return 1; }
     snprintf(out, room - 3, "%s=", e + 1); n = strlen(out); for (; *text && n < room - 4; text++) if (isalnum((unsigned char)*text)) out[n++] = *text; else n += sprintf(out + n, "%%%02X", (unsigned char)*text); out[n] = 0; return 1;
 }
